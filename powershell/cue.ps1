@@ -1,6 +1,6 @@
 ﻿# powershell/cue.ps1 - Windows PowerShell & pwsh adapter for cue
 
-$script:CueVersion = "0.2.1"
+$script:CueVersion = "0.3.0"
 $script:CuePluginDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (-not $env:CUE_HOME) {
     $primaryCue = Join-Path $HOME ".cue"
@@ -56,6 +56,15 @@ function Invoke-CueCli {
     $prevPyPath = $env:PYTHONPATH
     $env:PYTHONPATH = if ($prevPyPath) { "$script:CuePluginDir$([IO.Path]::PathSeparator)$prevPyPath" } else { $script:CuePluginDir }
     try {
+        if ($CliArgs.Count -gt 0 -and ($CliArgs[0] -eq "jump" -or $CliArgs[0] -eq "j")) {
+            $rest = if ($CliArgs.Count -gt 1) { $CliArgs[1..($CliArgs.Count - 1)] } else { @() }
+            $jumpArgs = @("-m", "engine.cli", "jump", "--print-path") + $rest
+            $target = if ($py -eq "py") { & py -3 @jumpArgs } else { & $py @jumpArgs }
+            if ($target -and (Test-Path ($target | Select-Object -First 1))) {
+                Set-Location ($target | Select-Object -First 1)
+            }
+            return
+        }
         if ($py -eq "py") {
             & py -3 -m engine.cli @CliArgs
         } else {

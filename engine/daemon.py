@@ -274,12 +274,13 @@ def run_daemon_server(home: Path | None = None) -> int:
                 if self.path == "/record":
                     cmd_str = str(body.get("command", ""))
                     exit_code = int(body.get("exit_code", 0))
+                    err_output = str(body.get("error_output", "") or "")
                     ctx = cm.record_command(directory, cmd_str, exit_code=exit_code, project_only=True)
                     if ctx is None:
                         fixes_only: list[dict[str, str]] = []
                         diag_text = ""
                         if exit_code not in (0, 130) and cmd_str.strip() and not cmd_str.strip().startswith("cue"):
-                            diag = diagnose_command_failure(cmd_str.strip(), exit_code, directory)
+                            diag = diagnose_command_failure(cmd_str.strip(), exit_code, directory, error_output=err_output)
                             fixes_only = list(diag.get("fixes", []))
                             diag_text = str(diag.get("diagnosis", ""))
                         self._send_json(
@@ -293,7 +294,7 @@ def run_daemon_server(home: Path | None = None) -> int:
                         )
                         return
                     if exit_code not in (0, 130):
-                        diag = diagnose_command_failure(cmd_str, exit_code, directory, ctx.get("analysis"))
+                        diag = diagnose_command_failure(cmd_str, exit_code, directory, ctx.get("analysis"), error_output=err_output)
                         ctx["pending_retry"] = {}
                         if diag["fixes"]:
                             ctx["last_error"] = {

@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 from .config import ensure_cue_dirs, load_config
+
+DANGEROUS_COMMAND_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:^|\s|;|&)(?:rm\s+-[a-zA-Z]*[rf][a-zA-Z]*|rm\s+--recursive\b)"), "Deletes files recursively"),
+    (re.compile(r"(?:^|\s|;|&)git\s+push\s+(?:.*?\s)?(?:--force|-f)(?:\s|$)"), "Force-pushes git history"),
+    (re.compile(r"(?:^|\s|;|&)git\s+reset\s+--hard(?:\s|$)"), "Discards uncommitted git changes"),
+    (re.compile(r"(?:^|\s|;|&)git\s+clean\s+-[a-zA-Z]*[fd]"), "Deletes untracked files"),
+    (re.compile(r"(?:^|\s|;|&)docker\s+(?:system\s+prune|volume\s+(?:rm|prune))"), "Removes Docker images/volumes"),
+    (re.compile(r"(?i)\b(?:drop\s+(?:database|table|schema)|truncate\s+table)\b"), "Destructive SQL operation"),
+    (re.compile(r"(?:^|\s|;|&)(?:npx\s+)?prisma\s+(?:migrate\s+reset|db\s+push\s+--force-reset)"), "Resets database schema & data"),
+    (re.compile(r"(?:^|\s|;|&)(?:mkfs\.|dd\s+if=|chmod\s+-R\s+777\b)"), "Dangerous filesystem operation"),
+)
+
+
+def classify_command_risk(cmd: str) -> str | None:
+    """Return a concise risk warning if cmd is potentially destructive, else None."""
+    text = (cmd or "").strip()
+    if not text:
+        return None
+    for pat, label in DANGEROUS_COMMAND_RULES:
+        if pat.search(text):
+            return label
+    return None
 
 
 def _human_age(ts: int, now: int | None = None) -> str:
@@ -72,10 +95,14 @@ def build_ranked_suggestions(
         total = base_score + (m_score * 2.0 if query else 0.0)
         existing = candidates.get(cleaned)
         if existing is None or total > existing["score"]:
+            risk = classify_command_risk(cleaned)
+            final_reason = reason.replace("\t", " ")[:75]
+            if risk and not final_reason.startswith("⚠"):
+                final_reason = f"⚠ {risk}"[:75]
             candidates[cleaned] = {
                 "cmd": cleaned,
                 "source": source,
-                "reason": reason.replace("\t", " ")[:75],
+                "reason": final_reason,
                 "score": total,
             }
 
@@ -99,6 +126,16 @@ def build_ranked_suggestions(
                 "retry",
                 "Re-run original command after fix",
                 250.0,
+            )
+
+    # 0c. Pinned project bookmarks/snippets (stay prioritized without displacing fix/retry)
+    for idx, pin in enumerate(project_ctx.get("pinned_commands", [])):
+        if isinstance(pin, dict) and pin.get("cmd"):
+            _upsert(
+                str(pin["cmd"]),
+                "pin",
+                f"★ {pin.get('reason') or 'Pinned snippet'}",
+                235.0 - idx * 1.5,
             )
 
     # 1. Project recent commands (strictly prioritized ABOVE AI suggestions)
@@ -148,10 +185,11 @@ def build_ranked_suggestions(
         ]
 
     fixes = [i for i in ranked if i["source"] in ("fix", "retry")]
+    pins = [i for i in ranked if i["source"] == "pin"]
     recents = [i for i in ranked if i["source"] == "proj"][:3]
     ais = [i for i in ranked if i["source"] == "ai"][:12]
     others = [i for i in ranked if i["source"] in ("script", "hist")]
-    ordered = fixes + recents + ais + others
+    ordered = fixes + pins + recents + ais + others
     return [
         {"cmd": item["cmd"], "source": item["source"], "reason": item["reason"]}
         for item in ordered[:limit]
@@ -179,12 +217,13 @@ def write_zsh_suggestion_cache(
         ai_enabled=bool(ai_enabled),
     )
 
-    # Guarantee each source has dedicated slots so many recent_commands never crowd out AI or scripts
+    # Guarantee each source has dedicated slots so many recent_commands never crowd out pins, AI, or scripts
     fixes = [r for r in ranked_all if r["source"] in ("fix", "retry")][:10]
+    pins = [r for r in ranked_all if r["source"] == "pin"][:12]
     recents = [r for r in ranked_all if r["source"] == "proj"][:20]
     ais = [r for r in ranked_all if r["source"] == "ai"][:16] if ai_enabled else []
     scripts = [r for r in ranked_all if r["source"] == "script"][:20]
-    ranked = (fixes + recents + ais + scripts)[:limit]
+    ranked = (fixes + pins + recents + ais + scripts)[:limit]
 
     lines: list[str] = []
     for item in ranked:

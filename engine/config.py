@@ -185,6 +185,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "preferred_model": "openrouter/free",
     "free_models_only": True,
     "auto_analyze": True,
+    "safety_guard": True,
     "prompt_mode": False,
     "ai_debounce_ms": 350,
     "max_project_bytes": DEFAULT_MAX_PROJECT_BYTES,

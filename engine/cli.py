@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -43,7 +44,7 @@ from .daemon import ensure_daemon_running, get_daemon_meta_path, request_daemon,
 from .error_fixer import diagnose_command_failure
 from .openrouter_client import AIClient, AllModelsExhaustedError, AuthError, OpenRouterClient, is_free_model
 from .project_analyzer import analyze_project, compute_fingerprint, is_project_directory
-from .suggester import build_ranked_suggestions, write_zsh_suggestion_cache
+from .suggester import build_ranked_suggestions, classify_command_risk, write_zsh_suggestion_cache
 from .tui import (
     Theme,
     format_age,
@@ -55,6 +56,7 @@ from .tui import (
     render_projects_table,
     tui_confirm_card,
     tui_input_card,
+    tui_jump_project,
     tui_menu_loop,
     tui_multi_select_projects,
 )
@@ -276,12 +278,41 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_error_text(args: argparse.Namespace) -> str:
+    """Resolve optional captured error text from --error-output, --error-file, or --stdin."""
+    parts: list[str] = []
+    direct = str(getattr(args, "error_output", "") or "").strip()
+    if direct:
+        parts.append(direct)
+    err_file = str(getattr(args, "error_file", "") or "").strip()
+    if err_file:
+        p = Path(err_file).expanduser()
+        if p.is_file():
+            try:
+                parts.append(p.read_text(encoding="utf-8", errors="replace")[-8192:])
+            except OSError:
+                pass
+    if getattr(args, "stdin", False) and not sys.stdin.isatty():
+        try:
+            parts.append(sys.stdin.read(8192))
+        except OSError:
+            pass
+    return "\n".join(p for p in parts if p).strip()[-8192:]
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     """Record an executed shell command and diagnose fixes if it exited with an error."""
     directory = Path(args.dir or os.getcwd()).expanduser().resolve()
+    err_output = _read_error_text(args)
     daemon_res = request_daemon(
         "/record",
-        {"dir": str(directory), "command": args.command, "exit_code": args.exit_code, "ai_fix": not getattr(args, "no_ai", False)},
+        {
+            "dir": str(directory),
+            "command": args.command,
+            "exit_code": args.exit_code,
+            "error_output": err_output,
+            "ai_fix": not getattr(args, "no_ai", False),
+        },
         timeout=8.5,
     )
     if isinstance(daemon_res, dict) and daemon_res.get("recorded") is not None:
@@ -297,9 +328,9 @@ def cmd_record(args: argparse.Namespace) -> int:
     if ctx is not None:
         cmd_clean = args.command.strip()
         if int(args.exit_code) not in (0, 130):
-            diag = diagnose_command_failure(cmd_clean, args.exit_code, directory, ctx.get("analysis"))
+            diag = diagnose_command_failure(cmd_clean, args.exit_code, directory, ctx.get("analysis"), error_output=err_output)
             ctx["pending_retry"] = {}
-            if diag["fixes"]:
+            if diag["fixes"] or err_output:
                 ctx["last_error"] = {
                     "cmd": cmd_clean,
                     "exit_code": int(args.exit_code),
@@ -343,7 +374,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         fixes_only: list[dict[str, str]] = []
         diag_text = ""
         if int(args.exit_code) not in (0, 130) and cmd_clean and not cmd_clean.startswith("cue"):
-            diag = diagnose_command_failure(cmd_clean, args.exit_code, directory)
+            diag = diagnose_command_failure(cmd_clean, args.exit_code, directory, error_output=err_output)
             fixes_only = list(diag.get("fixes", []))
             diag_text = str(diag.get("diagnosis", ""))
         print(
@@ -491,6 +522,7 @@ def cmd_suggest(args: argparse.Namespace) -> int:
             badge = {
                 "fix": "✦ Fix",
                 "retry": "↻ Retry",
+                "pin": "★ Pin",
                 "ai": "✦ AI",
                 "proj": "↺ Recent",
                 "script": "⚙ Script",
@@ -801,7 +833,39 @@ def cmd_fix(args: argparse.Namespace) -> int:
             print(Theme().dim("  No failed command specified or recorded recently."))
         return 0
 
-    diag = diagnose_command_failure(failed_cmd, exit_code, directory, ctx.get("analysis"))
+    err_output = _read_error_text(args)
+    if getattr(args, "rerun", False):
+        try:
+            proc = subprocess.run(
+                failed_cmd,
+                shell=True,
+                cwd=str(directory),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=20.0,
+                check=False,
+            )
+            exit_code = int(proc.returncode)
+            err_output = (proc.stdout or "")[-8192:].strip()
+            if err_output:
+                (cm.paths["cache"] / "last_error.log").write_text(err_output + "\n", encoding="utf-8")
+            if exit_code == 0:
+                if not args.json:
+                    print(f"\n  {Theme().green('✓')} Re-ran `{failed_cmd}` and it succeeded!\n")
+                return 0
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            err_output = f"Re-run failed: {exc}"
+
+    stored_err = ctx.get("last_error", {}) if isinstance(ctx.get("last_error"), dict) else {}
+    if not err_output and not getattr(args, "rerun", False) and stored_err.get("cmd") == failed_cmd and stored_err.get("fixes"):
+        diag = {
+            "diagnosis": str(stored_err.get("diagnosis", f"Command `{failed_cmd}` exited with status {exit_code}")),
+            "fixes": list(stored_err.get("fixes", [])),
+        }
+    else:
+        diag = diagnose_command_failure(failed_cmd, exit_code, directory, ctx.get("analysis"), error_output=err_output)
     fixes = list(diag["fixes"])
     if not args.no_ai and ai_enabled and _has_any_ai_credentials(cfg):
         try:
@@ -839,6 +903,217 @@ def cmd_fix(args: argparse.Namespace) -> int:
         for item in fixes[:8]:
             print(f"    {theme.red('✦ FIX')}  {theme.bold(item['cmd']):<38} {theme.dim(item['reason'])}")
         print("")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """Execute a command while capturing stderr/output to feed real diagnostics into `cue fix`."""
+    directory = Path(args.dir or os.getcwd()).expanduser().resolve()
+    cmd_str = " ".join(getattr(args, "cmd_words", []) or []).strip()
+    if not cmd_str:
+        print(Theme().dim("  Usage: cue run <command...>"))
+        return 1
+
+    cfg = load_config()
+    if cfg.get("safety_guard", True) and not getattr(args, "yes", False):
+        risk = classify_command_risk(cmd_str)
+        if risk and sys.stdin.isatty():
+            if not prompt_yes_no(Theme(), f"⚠ Destructive command ({risk}): `{cmd_str}` - run anyway?", default=False):
+                print(Theme().dim("  Cancelled."))
+                return 1
+
+    captured_err: list[str] = []
+    proc = subprocess.Popen(
+        cmd_str,
+        shell=True,
+        cwd=str(directory),
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+    )
+    assert proc.stderr is not None
+    for line in proc.stderr:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+        captured_err.append(line)
+        if len(captured_err) > 80:
+            captured_err = captured_err[-80:]
+    exit_code = int(proc.wait())
+    err_text = "".join(captured_err).strip()[-8192:]
+
+    cm = ContextManager(config=cfg)
+    root = resolve_project_root(directory)
+    is_tracked = cm.has_project(root) or is_project_directory(root)
+    if err_text:
+        try:
+            (cm.paths["cache"] / "last_error.log").write_text(err_text + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    ctx = cm.record_command(directory, cmd_str, exit_code=exit_code, project_only=True)
+    if exit_code not in (0, 130):
+        analysis = ctx.get("analysis") if isinstance(ctx, dict) else analyze_project(root)
+        diag = diagnose_command_failure(cmd_str, exit_code, directory, analysis, error_output=err_text)
+        fixes = list(diag["fixes"])
+        if ctx is not None and is_tracked:
+            if cfg.get("ai_suggestions_enabled") and _has_any_ai_credentials(cfg):
+                try:
+                    res = OpenRouterClient(config=cfg).generate_suggestions(
+                        ctx,
+                        partial_input=cmd_str,
+                        cwd=str(directory),
+                        mode="fix",
+                        error_context=diag["diagnosis"],
+                        timeout=7.5,
+                    )
+                    seen = {f["cmd"] for f in fixes}
+                    for s in res["suggestions"]:
+                        if s["cmd"] not in seen:
+                            fixes.append({"cmd": s["cmd"], "reason": s["reason"]})
+                except (AuthError, AllModelsExhaustedError):
+                    pass
+            ctx["pending_retry"] = {}
+            ctx["last_error"] = {
+                "cmd": cmd_str,
+                "exit_code": exit_code,
+                "diagnosis": diag["diagnosis"],
+                "fixes": fixes[:8],
+                "ts": int(time.time()),
+            }
+            cm.save_project(ctx)
+            write_zsh_suggestion_cache(ctx, ai_enabled=bool(cfg.get("ai_suggestions_enabled", False)))
+        if fixes and sys.stderr.isatty():
+            t = Theme()
+            sys.stderr.write(f"\n  {t.yellow('⚠')} {t.bold(diag['diagnosis'])}\n")
+            for item in fixes[:4]:
+                sys.stderr.write(f"    {t.red('✦ FIX')}  {t.bold(item['cmd']):<38} {t.dim(item['reason'])}\n")
+            sys.stderr.write("\n")
+            sys.stderr.flush()
+    elif ctx is not None:
+        prev_err = ctx.get("last_error", {})
+        if isinstance(prev_err, dict) and prev_err.get("cmd") and prev_err.get("cmd") != cmd_str:
+            ctx["pending_retry"] = {"cmd": prev_err["cmd"], "ts": int(time.time())}
+        else:
+            ctx["pending_retry"] = {}
+        ctx["last_error"] = {}
+        cm.save_project(ctx)
+        write_zsh_suggestion_cache(ctx, ai_enabled=bool(cfg.get("ai_suggestions_enabled", False)))
+
+    return exit_code
+
+
+def cmd_pin(args: argparse.Namespace) -> int:
+    """Bookmark or list pinned project commands/snippets (supports <arg> tab-stops)."""
+    theme = Theme()
+    directory = Path(args.dir or os.getcwd()).expanduser().resolve()
+    cfg = load_config()
+    cm = ContextManager(config=cfg)
+    ai_enabled = bool(cfg.get("ai_suggestions_enabled", False))
+    cmd_text = " ".join(getattr(args, "cmd_words", []) or []).strip()
+
+    if getattr(args, "list_only", False) or not cmd_text:
+        pins = cm.list_pinned(directory)
+        if getattr(args, "json", False):
+            print(json.dumps({"pins": pins}, ensure_ascii=False))
+            return 0
+        if not pins:
+            print(theme.dim("  No pinned snippets for this project. Add one with: cue pin \"<cmd>\" -r \"note\""))
+            return 0
+        print_banner(theme, f"Pinned Snippets · {resolve_project_root(directory).name}")
+        for idx, p in enumerate(pins, start=1):
+            print(f"  {theme.yellow(f'{idx}. ★ Pin')}  {theme.bold(p['cmd']):<40} {theme.dim(p.get('reason', ''))}")
+        print("")
+        return 0
+
+    ctx = cm.pin_command(directory, cmd_text, reason=getattr(args, "reason", ""))
+    if ctx is None:
+        print(f"  {theme.red('✗')} Could not pin command (empty, too long, or contains sensitive tokens).")
+        return 1
+    write_zsh_suggestion_cache(ctx, ai_enabled=ai_enabled)
+    request_daemon("/reload-config", {}, timeout=1.0)
+    if getattr(args, "json", False):
+        print(json.dumps({"pinned": True, "cmd": cmd_text, "pins": ctx.get("pinned_commands", [])}, ensure_ascii=False))
+    else:
+        print(f"  {theme.green('✓')} Pinned {theme.bold(cmd_text)} {theme.dim('for ' + ctx['name'])}")
+    return 0
+
+
+def cmd_unpin(args: argparse.Namespace) -> int:
+    """Remove a bookmarked snippet from the current project."""
+    theme = Theme()
+    directory = Path(args.dir or os.getcwd()).expanduser().resolve()
+    cfg = load_config()
+    cm = ContextManager(config=cfg)
+    ai_enabled = bool(cfg.get("ai_suggestions_enabled", False))
+    target = " ".join(getattr(args, "target_words", []) or []).strip()
+    if not target:
+        pins = cm.list_pinned(directory)
+        if not pins:
+            print(theme.dim("  No pinned snippets in this project."))
+            return 0
+        for idx, p in enumerate(pins, start=1):
+            print(f"  {theme.yellow(f'{idx}.')} {p['cmd']} {theme.dim(p.get('reason', ''))}")
+        print(theme.dim("  Pass index or exact command: cue unpin 1"))
+        return 0
+
+    removed, remaining = cm.unpin_command(directory, target)
+    if not removed:
+        print(f"  {theme.yellow('○')} No pinned snippet matched '{target}'.")
+        return 1
+    ctx = cm.load_project(directory)
+    write_zsh_suggestion_cache(ctx, ai_enabled=ai_enabled)
+    request_daemon("/reload-config", {}, timeout=1.0)
+    print(f"  {theme.green('✓')} Removed pinned snippet ({len(remaining)} remaining).")
+    return 0
+
+
+def cmd_jump(args: argparse.Namespace) -> int:
+    """Fuzzy/interactive project switcher across tracked repositories."""
+    cfg = load_config()
+    cm = ContextManager(config=cfg)
+    projects = [p for p in cm.list_projects() if p.get("exists") and p.get("project_path")]
+    if not projects:
+        if not getattr(args, "print_path", False):
+            print(Theme().dim("  No tracked projects on disk yet. Visit a project folder first."))
+        return 1
+
+    query = " ".join(getattr(args, "query_words", []) or []).strip()
+    chosen: dict[str, Any] | None = None
+    if query:
+        q_low = query.lower()
+        exact = [p for p in projects if str(p.get("name", "")).lower() == q_low]
+        if len(exact) == 1:
+            chosen = exact[0]
+        else:
+            matches = [
+                p
+                for p in projects
+                if q_low in str(p.get("name", "")).lower()
+                or q_low in str(p.get("project_path", "")).lower()
+                or q_low in " ".join(p.get("stacks", [])).lower()
+            ]
+            if len(matches) == 1:
+                chosen = matches[0]
+            elif matches and sys.stdin.isatty() and sys.stderr.isatty():
+                chosen = tui_jump_project(projects, initial_query=query)
+            elif matches:
+                chosen = matches[0]
+    else:
+        if sys.stdin.isatty() and sys.stderr.isatty():
+            chosen = tui_jump_project(projects)
+        else:
+            chosen = projects[0]
+
+    if not chosen:
+        return 1
+
+    target_path = str(chosen["project_path"])
+    if getattr(args, "print_path", False):
+        print(target_path)
+    else:
+        theme = Theme()
+        print(f"  {theme.cyan('✦')} {theme.bold(chosen['name'])} -> {theme.dim(target_path)}")
+        print(theme.dim(f"  Run inside your shell: cd \"{target_path}\""))
     return 0
 
 
@@ -1402,6 +1677,17 @@ def cmd_settings(args: argparse.Namespace) -> int:
             print(theme.dim(f"  Tip: Add an API key with `cue token --provider {pid}` or `cue settings`."))
         return 0
 
+    if getattr(args, "safety", ""):
+        cfg = load_config()
+        val = args.safety.strip().lower()
+        enabled = val in ("on", "true", "1", "enable", "enabled", "yes")
+        cfg["safety_guard"] = enabled
+        save_config(cfg)
+        request_daemon("/reload-config", {}, timeout=1.5)
+        lbl = theme.green("Enabled") if enabled else theme.yellow("Disabled")
+        print(f"  {theme.green('✓')} Safety Guard: {lbl}")
+        return 0
+
     if getattr(args, "prompt_mode", ""):
         cfg = load_config()
         val = args.prompt_mode.strip().lower()
@@ -1450,6 +1736,13 @@ def cmd_settings(args: argparse.Namespace) -> int:
                 "tone": ai_tone,
             },
             {
+                "id": "safety",
+                "label": "Safety Guard",
+                "value": "● Enabled" if cfg.get("safety_guard", True) else "○ Disabled",
+                "hint": "Confirm destructive commands before run",
+                "tone": "green" if cfg.get("safety_guard", True) else "yellow",
+            },
+            {
                 "id": "projects",
                 "label": "Manage Projects",
                 "value": f"{stats['project_count']} stored ({format_bytes(stats['breakdown']['projects'])})",
@@ -1477,6 +1770,11 @@ def cmd_settings(args: argparse.Namespace) -> int:
         cfg = load_config()
         if action == "ai":
             return _settings_ai_menu(theme)
+        if action == "safety":
+            cfg["safety_guard"] = not bool(cfg.get("safety_guard", True))
+            save_config(cfg)
+            request_daemon("/reload-config", {}, timeout=1.5)
+            return f"Safety Guard {'Enabled' if cfg['safety_guard'] else 'Disabled'}"
         if action == "prompt_mode":
             cfg["prompt_mode"] = not bool(cfg.get("prompt_mode", False))
             save_config(cfg)
@@ -1744,18 +2042,48 @@ def build_parser() -> argparse.ArgumentParser:
     p_record = sub.add_parser("record", help="Record an executed command for a project")
     p_record.add_argument("--dir", default="")
     p_record.add_argument("--exit-code", type=int, default=0)
+    p_record.add_argument("--error-output", default="")
+    p_record.add_argument("--error-file", default="")
     p_record.add_argument("--no-ai", action="store_true")
     p_record.add_argument("--json", action="store_true")
     p_record.add_argument("command_str", metavar="COMMAND", nargs="?", default="")
     p_record.set_defaults(func=lambda a: cmd_record(_fix_record_ns(a)))
 
-    p_fix = sub.add_parser("fix", help="Suggest fixes for a failed command")
+    p_fix = sub.add_parser("fix", help="Suggest fixes for a failed command (supports --rerun and --stdin)")
     p_fix.add_argument("--dir", default="")
     p_fix.add_argument("--exit-code", type=int, default=None)
+    p_fix.add_argument("--error-output", default="")
+    p_fix.add_argument("--error-file", default="")
+    p_fix.add_argument("--stdin", action="store_true", help="Read error output from stdin")
+    p_fix.add_argument("--rerun", action="store_true", help="Re-run the last failed command while capturing stderr/stdout")
     p_fix.add_argument("--no-ai", action="store_true")
     p_fix.add_argument("--json", action="store_true")
     p_fix.add_argument("failed_cmd", nargs="?", default="")
     p_fix.set_defaults(func=cmd_fix)
+
+    p_run = sub.add_parser("run", help="Run a command while capturing stderr for accurate `cue fix` diagnostics")
+    p_run.add_argument("--dir", default="")
+    p_run.add_argument("--yes", "-y", action="store_true", help="Skip safety confirmation prompt")
+    p_run.add_argument("cmd_words", nargs=argparse.REMAINDER)
+    p_run.set_defaults(func=cmd_run)
+
+    p_pin = sub.add_parser("pin", aliases=["pins"], help="Bookmark a command or snippet for the current project")
+    p_pin.add_argument("--dir", default="")
+    p_pin.add_argument("-r", "--reason", default="", help="Short description shown in dropdown")
+    p_pin.add_argument("-l", "--list", dest="list_only", action="store_true", help="List pinned snippets")
+    p_pin.add_argument("--json", action="store_true")
+    p_pin.add_argument("cmd_words", nargs="*", help="Command text (supports <arg> tab-stops)")
+    p_pin.set_defaults(func=cmd_pin)
+
+    p_unpin = sub.add_parser("unpin", help="Remove a bookmarked snippet from the current project")
+    p_unpin.add_argument("--dir", default="")
+    p_unpin.add_argument("target_words", nargs="*", help="Command or 1-based index")
+    p_unpin.set_defaults(func=cmd_unpin)
+
+    p_jump = sub.add_parser("jump", aliases=["j"], help="Jump to a tracked project interactively or by name")
+    p_jump.add_argument("--print-path", action="store_true", help="Print selected directory path only (for shell wrapper)")
+    p_jump.add_argument("query_words", nargs="*", help="Optional project name/stack filter")
+    p_jump.set_defaults(func=cmd_jump)
 
     p_token = sub.add_parser("token", aliases=["key"], help="Set or change an AI provider API key")
     p_token.add_argument("-p", "--provider", default="", help="Provider (openrouter, openai, gemini, anthropic, groq, deepseek, ollama)")
@@ -1789,6 +2117,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_settings = sub.add_parser("settings", help="Open interactive cue settings TUI")
     p_settings.add_argument("--ai", default="", help="Enable/disable AI suggestions (on|off)")
     p_settings.add_argument("--provider", default="", help="Set active AI provider (openrouter, openai, gemini, anthropic, groq, deepseek, ollama)")
+    p_settings.add_argument("--safety", default="", help="Enable/disable destructive command safety guard (on|off)")
     p_settings.add_argument("--prompt-mode", default="", help="Enable/disable prompt mode (on|off)")
     p_settings.set_defaults(func=cmd_settings)
 

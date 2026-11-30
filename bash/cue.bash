@@ -4,7 +4,7 @@ if [[ -z "${BASH_VERSION:-}" ]]; then
   return 0 2>/dev/null || exit 0
 fi
 
-export CUE_VERSION="0.2.1"
+export CUE_VERSION="0.3.0"
 export CUE_PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -z "${CUE_HOME:-}" ]]; then
   if [[ -d "$HOME/.cue" && ( -f "$HOME/.cue/.cue_home" || -f "$HOME/.cue/config.json" || ( -d "$HOME/.cue/projects" && -d "$HOME/.cue/cache" ) ) ]]; then
@@ -35,6 +35,16 @@ cue() {
   local pybin
   pybin="$(_cue_bash_python)"
   [[ -z "$pybin" ]] && { echo "cue: python3 not found" >&2; return 1; }
+  if [[ "${1:-}" == "jump" || "${1:-}" == "j" ]]; then
+    shift
+    local target rc
+    target="$(PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli jump --print-path "$@")"
+    rc=$?
+    if (( rc == 0 )) && [[ -n "$target" && -d "$target" ]]; then
+      cd "$target" || return 1
+    fi
+    return $rc
+  fi
   PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli "$@"
 }
 

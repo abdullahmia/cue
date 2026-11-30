@@ -1,6 +1,6 @@
 # cue - Smart AI Zsh Autocomplete & Project History Dropdown
 
-> **Latest Release: [`v0.2.1`](https://github.com/abdullahmia/cue/releases/tag/v0.2.1)** · Multi-Provider AI (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, & Ollama Local)
+> **Latest Release: [`v0.3.0`](https://github.com/abdullahmia/cue/releases/tag/v0.3.0)** · Tab-Stops, Safety Guard, Stderr Capture, Bookmarks, Project Jump & Multi-Provider AI
 
 `cue` is a modern Zsh plugin that pairs **inline ghost-text suggestions** and an **interactive Up/Down arrow dropdown** with **automatic project analysis**, **project-scoped command history**, and **multi-provider AI** (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, and local Ollama).
 
@@ -15,10 +15,13 @@
   - Combines five prioritized sources in one ranked view:
     - `✦ Fix`: Instant diagnostic & AI fixes automatically surfaced when a command fails
     - `↻ Retry`: Re-suggests your original failed command after a fix succeeds
+    - `★ Pin`: Per-project bookmarked snippets & argument templates (`cue pin`)
     - `↺ Recent`: Recent commands executed in the current project (max 3 in suggestion box)
     - `✦ AI`: Smart, project-aware commands from your configured AI provider (max 12)
-    - `⚙ Script`: Auto-detected runnable scripts and targets (`package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`, `docker-compose.yml`, etc.)
+    - `⚙ Script`: Auto-detected runnable scripts, CI workflow commands, `.env.example` setup, and offline git branches (`git switch ...`)
     - `⌘ Hist`: Global shell history
+  - **Smarter Argument Tab-Stops & Safety Guard**: Highlighted `<placeholder>` tokens (`<branch>`, `<port>`, `<service>`) jump cleanly on `Tab` and replace on first keystroke; destructive commands (`rm -rf`, `git push --force`, `git reset --hard`, `docker system prune`, `DROP TABLE`, etc.) prompt a second `Enter` confirmation before running.
+  - **Quick Project Jump (`cue jump`) & Real Stderr Capture (`cue run` / `cue fix --rerun`)**: Switch tracked projects via fuzzy arrow-key card (`Ctrl+X J`), and capture actual stderr/stdout for deeper error fixes (`Ctrl+X Ctrl+F`).
   - Pure Zsh in-memory + TSV cache lookups keep keystrokes instantaneous; AI calls run asynchronously via a FIFO + `zle -F` file descriptor.
 - **Automatic Folder Resume & Project-Only Tracking**
   - On terminal startup or `cd`, `cue` inspects the folder and only creates a context entry inside `~/.cue/projects/` if the folder is an actual software/infra project (git repo, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Makefile`, `Dockerfile`, etc.). Non-project folders like `$HOME` or `~/Downloads` are skipped cleanly.
@@ -217,7 +220,9 @@ cue settings --provider ollama
 | `Tab` or `→` | Fill prompt buffer with the selected command / accept inline ghost text |
 | `Enter` | Execute selected command (if navigated with `↑`/`↓`), or execute what you typed |
 | `Ctrl+Space` or `Ctrl+X Ctrl+A` | Trigger an immediate live AI refresh for the current input |
-| `Esc` or `Ctrl+G` | Dismiss the dropdown |
+| `Ctrl+X J` | Open interactive **Quick Project Jump** switcher across tracked repos |
+| `Ctrl+X Ctrl+F` | Re-run & capture stderr for the last failed command into `cue fix` |
+| `Esc` or `Ctrl+G` | Dismiss dropdown or cancel a safety-guard confirmation |
 
 > **Note:** Normal `Tab` completion (`expand-or-complete`) is preserved whenever no dropdown item is actively highlighted with `↑`/`↓`.
 
@@ -229,13 +234,17 @@ cue settings --provider ollama
 
 ```zsh
 cue status                         # AI provider, API keys, active model, & storage usage
-cue settings [--ai on|off] [--provider NAME]
-                                   # Interactive TUI: AI Suggestions, Provider, Keys, Models, Projects
+cue settings [--ai on|off] [--provider NAME] [--safety on|off]
+                                   # Interactive TUI: AI Suggestions, Safety Guard, Keys, Models, Projects
 cue ask "<prompt>"                 # Translate free-text prompt to runnable commands (alias: `cue prompt`)
 cue history [--limit N]            # Modern TUI table of recent commands in the current project
 cue onboard [--force]              # Run (or re-run) the interactive setup wizard
 cue token [-p PROVIDER] [NEW_KEY]  # Set or rotate API token for any provider (alias: `cue key`)
-cue fix [FAILED_CMD]               # Diagnose a failed command and show fix suggestions
+cue fix [FAILED_CMD] [--rerun | --stdin]
+                                   # Diagnose a failed command (captures live stderr with --rerun or --stdin)
+cue run <command...>               # Execute command while capturing stderr for `cue fix`
+cue pin "<cmd>" [-r "note"]        # Bookmark a snippet or `<arg>` template (`cue pins`, `cue unpin`)
+cue jump [QUERY]                   # Jump directly to any tracked project folder (fuzzy TUI; alias: `cue j`)
 cue analyze [--dir PATH] [--force] [--no-ai] [--json]
                                     # Resume or create ~/.cue (or ~/.cuee) context & analyze folder
 cue suggest [--dir PATH] [--input TEXT] [--mode auto|complete|prompt] [--live] [--limit N] [--tsv | --json]

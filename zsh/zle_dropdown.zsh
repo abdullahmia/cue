@@ -11,6 +11,10 @@ typeset -g _CUE_GHOST_HINT=""
 typeset -g _CUE_LAST_POSTDISPLAY=""
 typeset -ga _CUE_LAST_BOX_HL
 typeset -gi _CUE_IN_TAB_ACCEPT=0
+typeset -gi _CUE_SLOT_START=-1
+typeset -gi _CUE_SLOT_END=-1
+typeset -gi _CUE_SLOT_ACTIVE=0
+typeset -g _CUE_SAFETY_ARMED_CMD=""
 
 typeset -ga _CUE_ITEMS_SRC
 typeset -ga _CUE_ITEMS_CMD
@@ -102,9 +106,10 @@ function _cue_refresh_suggestions() {
     done
   else
     # Smart suggestion box order:
-    # 0) active fix/retry -> 1) Recent (max 3) -> 2) AI (max 12) -> 3) Others (Script & Hist)
+    # 0) active fix/retry -> 0b) Pinned -> 1) Recent (max 3) -> 2) AI (max 12) -> 3) Others (Script & Hist)
     _cue_collect_recent_history
     local -a fix_s fix_c fix_r
+    local -a pin_s pin_c pin_r
     local -a rec_s rec_c rec_r
     local -a ai_s ai_c ai_r
     local -a oth_s oth_c oth_r
@@ -129,6 +134,10 @@ function _cue_refresh_suggestions() {
           fix|retry)
             seen_cmds[$cmd]=1
             fix_s+=("$src"); fix_c+=("$cmd"); fix_r+=("$reason")
+            ;;
+          pin)
+            seen_cmds[$cmd]=1
+            pin_s+=("$src"); pin_c+=("$cmd"); pin_r+=("$reason")
             ;;
           proj)
             if (( ${#rec_c} < 3 )); then
@@ -163,9 +172,9 @@ function _cue_refresh_suggestions() {
       done
     done
 
-    _CUE_ITEMS_SRC=("${fix_s[@]}" "${rec_s[@]}" "${ai_s[@]}" "${oth_s[@]}")
-    _CUE_ITEMS_CMD=("${fix_c[@]}" "${rec_c[@]}" "${ai_c[@]}" "${oth_c[@]}")
-    _CUE_ITEMS_REASON=("${fix_r[@]}" "${rec_r[@]}" "${ai_r[@]}" "${oth_r[@]}")
+    _CUE_ITEMS_SRC=("${fix_s[@]}" "${pin_s[@]}" "${rec_s[@]}" "${ai_s[@]}" "${oth_s[@]}")
+    _CUE_ITEMS_CMD=("${fix_c[@]}" "${pin_c[@]}" "${rec_c[@]}" "${ai_c[@]}" "${oth_c[@]}")
+    _CUE_ITEMS_REASON=("${fix_r[@]}" "${pin_r[@]}" "${rec_r[@]}" "${ai_r[@]}" "${oth_r[@]}")
   fi
 
   local -i total=${#_CUE_ITEMS_CMD}
@@ -206,6 +215,71 @@ function _cue_clear_ui() {
   _CUE_MENU_SCROLL=0
   _CUE_GHOST_CMD=""
   _CUE_GHOST_HINT=""
+  _CUE_SLOT_START=-1
+  _CUE_SLOT_END=-1
+  _CUE_SLOT_ACTIVE=0
+  _CUE_SAFETY_ARMED_CMD=""
+}
+
+function _cue_risk_reason() {
+  local cmd="$1"
+  local lc="${(L)cmd}"
+  if [[ "$lc" =~ '(^|[[:space:];&])(rm[[:space:]]+-[a-zA-Z]*[rf][a-zA-Z]*|rm[[:space:]]+--recursive\b)' ]]; then
+    print -r -- "Deletes files recursively"
+    return 0
+  fi
+  if [[ "$lc" =~ '(^|[[:space:];&])git[[:space:]]+push[[:space:]]+([^[:space:]]+[[:space:]]+)*(--force|-f)([[:space:]]|$)' ]]; then
+    print -r -- "Force-pushes git history"
+    return 0
+  fi
+  if [[ "$lc" =~ '(^|[[:space:];&])git[[:space:]]+reset[[:space:]]+--hard([[:space:]]|$)' ]]; then
+    print -r -- "Discards uncommitted git changes"
+    return 0
+  fi
+  if [[ "$lc" =~ '(^|[[:space:];&])git[[:space:]]+clean[[:space:]]+-[a-zA-Z]*[fd]' ]]; then
+    print -r -- "Deletes untracked files"
+    return 0
+  fi
+  if [[ "$lc" =~ '(^|[[:space:];&])docker[[:space:]]+(system[[:space:]]+prune|volume[[:space:]]+(rm|prune))' ]]; then
+    print -r -- "Removes Docker volumes/images"
+    return 0
+  fi
+  if [[ "$lc" =~ '\b(drop[[:space:]]+(database|table|schema)|truncate[[:space:]]+table)\b' ]] || [[ "$lc" =~ 'prisma[[:space:]]+(migrate[[:space:]]+reset|db[[:space:]]+push[[:space:]]+--force-reset)' ]]; then
+    print -r -- "Destructive database operation"
+    return 0
+  fi
+  if [[ "$lc" =~ '(^|[[:space:];&])(mkfs\.|dd[[:space:]]+if=|chmod[[:space:]]+-R[[:space:]]+777\b)' ]]; then
+    print -r -- "Dangerous filesystem operation"
+    return 0
+  fi
+  return 1
+}
+
+function _cue_select_next_placeholder() {
+  local -i start_at=${1:-1}
+  local tail_buf="${BUFFER[$start_at,-1]}"
+  if [[ "$tail_buf" =~ '<[A-Za-z0-9_.-]{1,32}>' ]]; then
+    local tok="$MATCH"
+    local -i s_idx=$(( start_at - 1 + MBEGIN - 1 ))
+    local -i e_idx=$(( s_idx + ${#tok} ))
+    CURSOR=$s_idx
+    _CUE_SLOT_START=$s_idx
+    _CUE_SLOT_END=$e_idx
+    _CUE_SLOT_ACTIVE=1
+    POSTDISPLAY="  [Type arg for ${tok} · Tab: next slot]"
+    _CUE_LAST_POSTDISPLAY="$POSTDISPLAY"
+    local -i b_len=${#BUFFER}
+    _CUE_LAST_BOX_HL=(
+      "${s_idx} ${e_idx} bg=24,fg=255,bold"
+      "${b_len} $(( b_len + ${#POSTDISPLAY} )) fg=238"
+    )
+    region_highlight=("${_CUE_LAST_BOX_HL[@]}")
+    return 0
+  fi
+  _CUE_SLOT_START=-1
+  _CUE_SLOT_END=-1
+  _CUE_SLOT_ACTIVE=0
+  return 1
 }
 
 function _cue_target_rows() {
@@ -354,6 +428,7 @@ function _cue_render_dropdown() {
     case "$src" in
       fix)    badge="✦ Fix   "; badge_fg="fg=203,bold" ;;
       retry)  badge="↻ Retry "; badge_fg="fg=156,bold" ;;
+      pin)    badge="★ Pin   "; badge_fg="fg=220,bold" ;;
       ai)     badge="✦ AI    "; badge_fg="fg=45,bold" ;;
       proj)   badge="↺ Recent"; badge_fg="fg=78,bold" ;;
       script) badge="⚙ Script"; badge_fg="fg=221" ;;
@@ -460,6 +535,19 @@ function _cue_self_insert() {
   _CUE_GHOST_HINT=""
   _CUE_AUTO_SHOW_FIX=0
   _CUE_AUTO_SHOW_RETRY=0
+  _CUE_SAFETY_ARMED_CMD=""
+  if (( _CUE_SLOT_ACTIVE )) && (( CURSOR == _CUE_SLOT_START )) && (( _CUE_SLOT_END > _CUE_SLOT_START )); then
+    BUFFER="${BUFFER[1,$_CUE_SLOT_START]}${BUFFER[$(( _CUE_SLOT_END + 1 )),-1]}"
+    _CUE_SLOT_ACTIVE=0
+    _CUE_SLOT_START=-1
+    _CUE_SLOT_END=-1
+    POSTDISPLAY=""
+    _CUE_LAST_POSTDISPLAY=""
+    _CUE_LAST_BOX_HL=()
+    zle .self-insert
+    return 0
+  fi
+  _CUE_SLOT_ACTIVE=0
   zle .self-insert
   _CUE_MODE="smart"
   _CUE_MENU_INDEX=-1
@@ -472,6 +560,8 @@ function _cue_self_insert() {
 }
 
 function _cue_backward_delete() {
+  _CUE_SAFETY_ARMED_CMD=""
+  _CUE_SLOT_ACTIVE=0
   zle .backward-delete-char
   if [[ -z "$BUFFER" ]]; then
     _cue_clear_ui
@@ -554,12 +644,17 @@ function _cue_tab_accept() {
     return $?
   fi
   _CUE_IN_TAB_ACCEPT=1
+  _CUE_SAFETY_ARMED_CMD=""
 
   if (( _CUE_MENU_OPEN && _CUE_MENU_INDEX >= 0 )); then
     BUFFER="${_CUE_ITEMS_CMD[$(( _CUE_MENU_INDEX + 1 ))]}"
     CURSOR=${#BUFFER}
     _cue_clear_ui
-    zle -R
+    if ! _cue_select_next_placeholder 1; then
+      zle -R
+    else
+      zle -R
+    fi
     _CUE_IN_TAB_ACCEPT=0
     return 0
   elif [[ -n "$_CUE_GHOST_CMD" ]] && { [[ -n "$_CUE_GHOST_HINT" ]] || [[ -z "$BUFFER" ]]; }; then
@@ -567,6 +662,16 @@ function _cue_tab_accept() {
     BUFFER="$_CUE_GHOST_CMD"
     CURSOR=${#BUFFER}
     _cue_clear_ui
+    _cue_select_next_placeholder 1 || true
+    zle -R
+    _CUE_IN_TAB_ACCEPT=0
+    return 0
+  elif [[ "$BUFFER" =~ '<[A-Za-z0-9_.-]{1,32}>' ]]; then
+    local -i search_from=$(( _CUE_SLOT_ACTIVE && CURSOR == _CUE_SLOT_START ? _CUE_SLOT_END + 1 : CURSOR + 1 ))
+    (( search_from < 1 )) && search_from=1
+    if ! _cue_select_next_placeholder $search_from; then
+      _cue_select_next_placeholder 1 || true
+    fi
     zle -R
     _CUE_IN_TAB_ACCEPT=0
     return 0
@@ -588,9 +693,56 @@ function _cue_accept_line() {
   if (( _CUE_MENU_OPEN && _CUE_MENU_INDEX >= 0 )); then
     BUFFER="${_CUE_ITEMS_CMD[$(( _CUE_MENU_INDEX + 1 ))]}"
     CURSOR=${#BUFFER}
+    _CUE_MENU_OPEN=0
+    _CUE_MENU_INDEX=-1
+    if _cue_select_next_placeholder 1; then
+      zle -R
+      return 0
+    fi
   fi
+
+  if (( _CUE_SAFETY_GUARD )) && [[ -n "$BUFFER" ]]; then
+    local risk_msg
+    risk_msg="$(_cue_risk_reason "$BUFFER" 2>/dev/null)"
+    if [[ -n "$risk_msg" && "$_CUE_SAFETY_ARMED_CMD" != "$BUFFER" ]]; then
+      _CUE_SAFETY_ARMED_CMD="$BUFFER"
+      local warn_line=$'\n'"  ⚠ Safety Guard: ${risk_msg} · Press Enter again to run, or Esc to cancel"
+      POSTDISPLAY="$warn_line"
+      _CUE_LAST_POSTDISPLAY="$warn_line"
+      local -i b_len=${#BUFFER}
+      _CUE_LAST_BOX_HL=("$(( b_len + 1 )) $(( b_len + ${#warn_line} )) bg=52,fg=221,bold")
+      region_highlight=("${_CUE_LAST_BOX_HL[@]}")
+      zle -R
+      return 0
+    fi
+  fi
+
   _cue_clear_ui
   zle .accept-line
+}
+
+function _cue_capture_last_fix() {
+  if [[ -z "$_CUE_LAST_ERR_CMD" ]]; then
+    zle -M "cue: no recent failed command to re-capture"
+    return 0
+  fi
+  _cue_clear_ui
+  BUFFER="cue fix --rerun"
+  CURSOR=${#BUFFER}
+  zle .accept-line
+}
+
+function _cue_open_jump() {
+  _cue_clear_ui
+  zle -I
+  local target
+  target="$(_cue_exec jump --print-path)"
+  if [[ -n "$target" && -d "$target" ]]; then
+    builtin cd "$target"
+    zle reset-prompt
+  else
+    zle reset-prompt
+  fi
 }
 
 function _cue_dismiss_menu() {
@@ -676,6 +828,8 @@ function _cue_register_widgets_and_keys() {
   zle -N _cue_dismiss_menu
   zle -N _cue_trigger_ai_now
   zle -N _cue_async_redraw
+  zle -N _cue_capture_last_fix
+  zle -N _cue_open_jump
 
   local kmap
   for kmap in main emacs viins; do
@@ -696,5 +850,8 @@ function _cue_register_widgets_and_keys() {
     bindkey -M "$kmap" '^[' _cue_dismiss_menu 2>/dev/null
     bindkey -M "$kmap" '^ ' _cue_trigger_ai_now 2>/dev/null
     bindkey -M "$kmap" '^X^A' _cue_trigger_ai_now 2>/dev/null
+    bindkey -M "$kmap" '^X^F' _cue_capture_last_fix 2>/dev/null
+    bindkey -M "$kmap" '^Xj' _cue_open_jump 2>/dev/null
+    bindkey -M "$kmap" '^X^J' _cue_open_jump 2>/dev/null
   done
 }

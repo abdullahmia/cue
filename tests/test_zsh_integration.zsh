@@ -146,6 +146,39 @@ zsh -c '
   resolved_home=$(HOME="$foreign_home" CUE_HOME="" CUE_NO_ONBOARD=1 zsh -c "source '$PLUGIN_DIR/cue.plugin.zsh'; print -r -- \$CUE_HOME")
   rm -rf "$foreign_home"
   [[ "$resolved_home" == *"/.cuee" ]] || { echo "Expected ~/.cuee fallback when foreign ~/.cue exists, got: $resolved_home"; exit 1; }
+
+  # Verify Pinned snippet ordering & star badge in dropdown
+  _CUE_LAST_ERR_CODE=0
+  _CUE_PROJ_SRCS=(proj pin script)
+  _CUE_PROJ_CMDS=("git status" "ssh -L <port>:localhost:<port> prod" "npm test")
+  _CUE_PROJ_REASONS=("✓ 1m ago" "★ Tunnel" "Test")
+  _CUE_MODE="smart"
+  BUFFER=""
+  CURSOR=0
+  _CUE_MENU_OPEN=1
+  _CUE_MENU_INDEX=0
+  _cue_refresh_suggestions
+  [[ "${_CUE_ITEMS_SRC[1]}" == "pin" ]] || { echo "Expected pin item first, got ${_CUE_ITEMS_SRC[1]}"; exit 1; }
+  _cue_render_dropdown
+  [[ "$POSTDISPLAY" == *"★ Pin"* ]] || { echo "Expected Pin badge in POSTDISPLAY"; exit 1; }
+
+  # Verify Argument Tab-Stops: filling template jumps cursor to <port> and Tab jumps to second slot
+  _cue_tab_accept
+  [[ "$BUFFER" == "ssh -L <port>:localhost:<port> prod" ]] || { echo "Expected template buffer, got: $BUFFER"; exit 1; }
+  (( _CUE_SLOT_ACTIVE == 1 )) || { echo "Expected active tab-stop slot"; exit 1; }
+  [[ "${BUFFER:$_CUE_SLOT_START:$((_CUE_SLOT_END - _CUE_SLOT_START))}" == "<port>" ]] || { echo "Expected cursor at <port>"; exit 1; }
+  _cue_tab_accept
+  (( _CUE_SLOT_ACTIVE == 1 && _CUE_SLOT_START > 10 )) || { echo "Expected second <port> slot on Tab jump, got start=$_CUE_SLOT_START"; exit 1; }
+
+  # Verify Safety Guard requires confirmation for destructive commands
+  _CUE_SAFETY_GUARD=1
+  _CUE_MENU_OPEN=0
+  _CUE_SAFETY_ARMED_CMD=""
+  BUFFER="git push --force origin main"
+  CURSOR=${#BUFFER}
+  local risk_out
+  risk_out="$(_cue_risk_reason "$BUFFER")"
+  [[ -n "$risk_out" ]] || { echo "Expected risk classification for force push"; exit 1; }
 '
 
 # Verify both `cue ask` and `cue prompt` work cleanly (even with unquoted '?' via alias cue='noglob cue')

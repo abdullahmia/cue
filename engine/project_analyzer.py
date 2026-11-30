@@ -442,6 +442,83 @@ def _detect_other_stacks(root: Path, stacks: list[str], scripts: list[dict[str, 
     _detect_makefile(root, scripts)
 
 
+def _read_local_git_branches(root: Path, max_branches: int = 8) -> list[str]:
+    """Read local git branches fast directly from .git/refs/heads & packed-refs without spawning git."""
+    git_dir = root / ".git"
+    if git_dir.is_file():
+        # Submodule/worktree pointer
+        txt = _read_text_limited(git_dir, 512)
+        if txt.startswith("gitdir:"):
+            target = txt.split(":", 1)[1].strip()
+            git_dir = (root / target).resolve() if not Path(target).is_absolute() else Path(target)
+    if not git_dir.is_dir():
+        return []
+
+    branches: list[str] = []
+    seen: set[str] = set()
+    heads_dir = git_dir / "refs" / "heads"
+    if heads_dir.is_dir():
+        try:
+            for p in sorted(heads_dir.rglob("*")):
+                if p.is_file():
+                    b = str(p.relative_to(heads_dir)).replace(os.sep, "/")
+                    if b and b not in seen:
+                        seen.add(b)
+                        branches.append(b)
+                        if len(branches) >= max_branches:
+                            return branches
+        except OSError:
+            pass
+
+    packed = git_dir / "packed-refs"
+    if packed.is_file() and len(branches) < max_branches:
+        for line in _read_text_limited(packed, 16384).splitlines():
+            if line.startswith("#") or line.startswith("^"):
+                continue
+            parts = line.split(" ", 1)
+            if len(parts) == 2 and parts[1].startswith("refs/heads/"):
+                b = parts[1][len("refs/heads/") :].strip()
+                if b and b not in seen:
+                    seen.add(b)
+                    branches.append(b)
+                    if len(branches) >= max_branches:
+                        break
+    return branches
+
+
+def _detect_ci_workflows_and_env(root: Path, scripts: list[dict[str, str]]) -> None:
+    """Extract offline runnable CI commands (.github/workflows) and .env setup hints."""
+    wf_dir = root / ".github" / "workflows"
+    if wf_dir.is_dir():
+        try:
+            for wf in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))[:5]:
+                text = _read_text_limited(wf, 16384)
+                for m in re.finditer(r"^\s*(?:-\s+)?run:\s*([^\n|#]+)$", text, flags=re.MULTILINE):
+                    cmd = " ".join(m.group(1).strip().strip("'\"").split())
+                    if not cmd or len(cmd) > 90 or cmd.startswith(("set ", "echo ", "export ", "cd ")):
+                        continue
+                    scripts.append({"cmd": cmd, "desc": f"CI ({wf.name})"})
+        except OSError:
+            pass
+
+    for env_example in (".env.example", ".env.sample", ".env.template"):
+        if (root / env_example).is_file() and not (root / ".env").exists():
+            scripts.append({"cmd": f"cp {env_example} .env", "desc": f"Create .env from {env_example}"})
+            break
+
+
+def collect_live_context_completions(root: Path, git_info: dict[str, Any] | None = None) -> list[dict[str, str]]:
+    """Collect zero-latency offline completions for git branches and project environment."""
+    items: list[dict[str, str]] = []
+    if (root / ".git").exists():
+        cur_branch = str((git_info or {}).get("branch", ""))
+        for b in _read_local_git_branches(root, max_branches=6):
+            if b != cur_branch:
+                items.append({"cmd": f"git switch {b}", "desc": f"Switch to git branch '{b}'"})
+        items.append({"cmd": "git switch -c <branch>", "desc": "Create and switch to new branch"})
+    return items[:6]
+
+
 def _scan_tree(root: Path, max_entries: int = 35) -> list[str]:
     entries: list[str] = []
     is_home = root.resolve() == Path.home().resolve()
@@ -512,6 +589,7 @@ def analyze_project(directory: str | Path) -> dict[str, Any]:
     node_pm = _detect_node(root, stacks, scripts)
     py_pm = _detect_python(root, stacks, scripts)
     _detect_other_stacks(root, stacks, scripts)
+    _detect_ci_workflows_and_env(root, scripts)
 
     package_manager = node_pm or py_pm or ""
     if not stacks:
@@ -535,6 +613,9 @@ def analyze_project(directory: str | Path) -> dict[str, Any]:
         if status_lines:
             scripts.append({"cmd": "git status", "desc": f"{len(status_lines)}+ uncommitted changes"})
             scripts.append({"cmd": "git diff", "desc": "Inspect working tree changes"})
+
+    for live_item in collect_live_context_completions(root, git_info):
+        scripts.append(live_item)
 
     # Deduplicate scripts preserving order
     dedup_scripts: list[dict[str, str]] = []

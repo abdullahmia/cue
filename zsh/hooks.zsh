@@ -26,6 +26,7 @@ typeset -g _CUE_ACTIVE_MODEL=""
 typeset -g _CUE_CURRENT_PID=""
 typeset -gi _CUE_AI_ENABLED=0
 typeset -gi _CUE_PROMPT_MODE=0
+typeset -gi _CUE_SAFETY_GUARD=1
 typeset -gi _CUE_POST_INIT_BOUND=0
 
 function _cue_ensure_notify_pipe() {
@@ -132,6 +133,7 @@ for pid, info in data.items():
   fi
   _CUE_AI_ENABLED=0
   _CUE_PROMPT_MODE=0
+  _CUE_SAFETY_GUARD=1
   if [[ -f "$cfg_file" ]]; then
     local cfg_pm_raw="$(<"$cfg_file")"
     if [[ "$cfg_pm_raw" =~ '"ai_suggestions_enabled"[[:space:]]*:[[:space:]]*true' ]]; then
@@ -139,6 +141,9 @@ for pid, info in data.items():
     fi
     if [[ "$cfg_pm_raw" =~ '"prompt_mode"[[:space:]]*:[[:space:]]*true' ]]; then
       _CUE_PROMPT_MODE=1
+    fi
+    if [[ "$cfg_pm_raw" =~ '"safety_guard"[[:space:]]*:[[:space:]]*false' ]]; then
+      _CUE_SAFETY_GUARD=0
     fi
   fi
   if (( ! _CUE_AI_ENABLED )); then

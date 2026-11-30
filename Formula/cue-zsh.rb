@@ -1,8 +1,8 @@
 class CueZsh < Formula
   desc "Smart AI Zsh autocomplete, project history dropdown, and CLI assistant"
   homepage "https://github.com/abdullahmia/cue"
-  url "https://github.com/abdullahmia/cue.git", tag: "v0.2.1"
-  version "0.2.1"
+  url "https://github.com/abdullahmia/cue.git", tag: "v0.3.0"
+  version "0.3.0"
 
   uses_from_macos "python"
 

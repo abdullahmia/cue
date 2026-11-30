@@ -1033,5 +1033,114 @@ class TestMultiProviderAI(unittest.TestCase):
                     self.assertEqual(rc_bad, 1)
 
 
+class TestProductivitySafetyLiveFixAndJump(unittest.TestCase):
+    def test_offline_live_context_branches_ci_and_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "svc"
+            (proj / ".git" / "refs" / "heads").mkdir(parents=True)
+            (proj / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (proj / ".git" / "refs" / "heads" / "main").write_text("0" * 40 + "\n", encoding="utf-8")
+            (proj / ".git" / "refs" / "heads" / "feat" / "auth").parent.mkdir(parents=True)
+            (proj / ".git" / "refs" / "heads" / "feat" / "auth").write_text("0" * 40 + "\n", encoding="utf-8")
+            (proj / ".github" / "workflows").mkdir(parents=True)
+            (proj / ".github" / "workflows" / "ci.yml").write_text("steps:\n  - run: npm run lint\n", encoding="utf-8")
+            (proj / ".env.example").write_text("PORT=3000\n", encoding="utf-8")
+
+            res = analyze_project(proj)
+            cmds = [s["cmd"] for s in res["scripts"]]
+            self.assertIn("npm run lint", cmds)
+            self.assertIn("cp .env.example .env", cmds)
+            self.assertIn("git switch feat/auth", cmds)
+            self.assertIn("git switch -c <branch>", cmds)
+
+    def test_error_fixer_parses_real_stderr_and_rerun_capture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cue_home = Path(tmp) / ".cue"
+            proj = Path(tmp) / "pyapp"
+            proj.mkdir()
+            (proj / "package.json").write_text('{"name":"pyapp"}', encoding="utf-8")
+
+            diag_port = diagnose_command_failure(
+                "node server.js",
+                exit_code=1,
+                directory=proj,
+                error_output="Error: listen EADDRINUSE: address already in use :::4321",
+            )
+            self.assertIn("4321", diag_port["diagnosis"])
+            self.assertTrue(any("4321" in f["cmd"] for f in diag_port["fixes"]))
+
+            diag_mod = diagnose_command_failure(
+                "python3 app.py",
+                exit_code=1,
+                directory=proj,
+                error_output="Traceback...\nModuleNotFoundError: No module named 'httpx'",
+            )
+            self.assertTrue(any("pip install httpx" in f["cmd"] for f in diag_mod["fixes"]))
+
+            with mock.patch.dict(os.environ, {"CUE_HOME": str(cue_home)}):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli_main(
+                        [
+                            "fix",
+                            "--dir",
+                            str(proj),
+                            "--rerun",
+                            "--json",
+                            "python3 -c \"import sys; sys.stderr.write('EADDRINUSE :5566\\n'); sys.exit(1)\"",
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                payload = json.loads(buf.getvalue())
+                self.assertTrue(any("5566" in f["cmd"] for f in payload["fixes"]))
+
+    def test_pins_jump_safety_risk_and_tab_stops(self) -> None:
+        from engine.ai_client import AIClient
+        from engine.suggester import classify_command_risk
+
+        self.assertIsNotNone(classify_command_risk("git push --force origin main"))
+        self.assertIsNotNone(classify_command_risk("rm -rf ./dist"))
+        self.assertIsNone(classify_command_risk("git status"))
+
+        # Single-token tab-stops are kept, while secrets and multi-word placeholders stay rejected
+        self.assertEqual(AIClient._sanitize_command("ssh -L <port>:localhost:<port> prod"), "ssh -L <port>:localhost:<port> prod")
+        self.assertEqual(AIClient._sanitize_command("echo <exact command>"), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cue_home = Path(tmp) / ".cue"
+            proj_a = Path(tmp) / "alpha-app"
+            proj_b = Path(tmp) / "beta-api"
+            proj_a.mkdir()
+            proj_b.mkdir()
+            (proj_a / "package.json").write_text('{"name":"alpha"}', encoding="utf-8")
+            (proj_b / "pyproject.toml").write_text('[project]\nname="beta"\n', encoding="utf-8")
+
+            cm = ContextManager(home=cue_home)
+            cm.save_project(cm.load_project(proj_a))
+            cm.save_project(cm.load_project(proj_b))
+
+            with mock.patch.dict(os.environ, {"CUE_HOME": str(cue_home)}):
+                rc_s = cli_main(["settings", "--safety", "off"])
+                self.assertEqual(rc_s, 0)
+                self.assertFalse(load_config(home=cue_home)["safety_guard"])
+
+                rc_pin = cli_main(["pin", "--dir", str(proj_a), "-r", "Dev tunnel", "ssh -L <port>:localhost:<port> prod"])
+                self.assertEqual(rc_pin, 0)
+
+                ranked = build_ranked_suggestions(cm.load_project(proj_a))
+                self.assertEqual(ranked[0]["source"], "pin")
+                self.assertIn("<port>", ranked[0]["cmd"])
+
+                buf_j = io.StringIO()
+                with redirect_stdout(buf_j):
+                    rc_j = cli_main(["jump", "--print-path", "beta"])
+                self.assertEqual(rc_j, 0)
+                self.assertEqual(Path(buf_j.getvalue().strip()).resolve(), proj_b.resolve())
+
+                rc_unpin = cli_main(["unpin", "--dir", str(proj_a), "1"])
+                self.assertEqual(rc_unpin, 0)
+                self.assertEqual(cm.list_pinned(proj_a), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

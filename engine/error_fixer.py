@@ -62,8 +62,9 @@ def diagnose_command_failure(
     exit_code: int,
     directory: str | Path,
     analysis: dict[str, Any] | None = None,
+    error_output: str = "",
 ) -> dict[str, Any]:
-    """Produce instant local fix suggestions + diagnostic context for a failed command."""
+    """Produce instant local fix suggestions + diagnostic context from exit code and captured error output."""
     cmd = failed_cmd.strip()
     if not cmd or exit_code in (0, 130):
         return {"fixes": [], "diagnosis": ""}
@@ -78,10 +79,74 @@ def diagnose_command_failure(
     fixes: list[dict[str, str]] = []
     notes: list[str] = []
     pm = (analysis or {}).get("package_manager", "")
+    err_text = error_output.strip()
 
     def add_fix(fix_cmd: str, reason: str) -> None:
         if fix_cmd and fix_cmd != cmd and not any(f["cmd"] == fix_cmd for f in fixes):
             fixes.append({"cmd": fix_cmd, "reason": reason[:85]})
+
+    # 0. Concrete diagnostics parsed directly from actual captured stderr/stdout
+    if err_text:
+        err_lower = err_text.lower()
+        mod_m = re.search(r"No module named ['\"]([A-Za-z0-9_.-]+)['\"]", err_text)
+        if mod_m:
+            missing_mod = mod_m.group(1).split(".")[0]
+            notes.append(f"Python ModuleNotFoundError: '{missing_mod}'")
+            venv_py = _find_local_venv_python(root)
+            if venv_py:
+                add_fix(f"{venv_py} -m pip install {missing_mod}", f"Install '{missing_mod}' into {venv_py}")
+            if shutil.which("uv") and ((root / "uv.lock").exists() or pm == "uv"):
+                add_fix(f"uv add {missing_mod}", f"Add '{missing_mod}' with uv")
+            add_fix(f"python3 -m pip install {missing_mod}", f"Install missing '{missing_mod}' package")
+
+        node_mod_m = re.search(r"Cannot find module ['\"]([^'\"]+)['\"]", err_text)
+        if node_mod_m:
+            pkg = node_mod_m.group(1)
+            if not pkg.startswith((".", "/")):
+                pkg_name = "/".join(pkg.split("/")[:2]) if pkg.startswith("@") else pkg.split("/")[0]
+                notes.append(f"Node module '{pkg_name}' missing")
+                inst_pm = pm if pm in ("npm", "pnpm", "yarn", "bun") else "npm"
+                add_fix(f"{inst_pm} install {pkg_name}", f"Install '{pkg_name}' via {inst_pm}")
+                add_fix(f"{inst_pm} install", f"Reinstall workspace dependencies with {inst_pm}")
+
+        port_m = re.search(
+            r"(?:EADDRINUSE|address already in use|port\s+is\s+already\s+in\s+use|bind:\s+address already in use)[^\d\n]{0,30}:?(\d{2,5})",
+            err_text,
+            flags=re.IGNORECASE,
+        )
+        if port_m:
+            busy_port = port_m.group(1)
+            notes.append(f"Port {busy_port} is already in use")
+            if is_win:
+                add_fix(f"netstat -ano | findstr :{busy_port}", f"Inspect process using port {busy_port}")
+            else:
+                add_fix(f"lsof -i :{busy_port}", f"Inspect process holding port {busy_port}")
+                add_fix(f"lsof -ti :{busy_port} | xargs kill", f"Stop process on port {busy_port}")
+
+        up_m = re.search(r"git push --set-upstream\s+([^\s]+)\s+([^\s]+)", err_text)
+        if up_m:
+            notes.append(f"Branch '{up_m.group(2)}' has no upstream")
+            add_fix(f"git push --set-upstream {up_m.group(1)} {up_m.group(2)}", "Push and set upstream branch")
+
+        perm_m = re.search(r"Permission denied(?::|\s)+([^\s:'\"]+)", err_text, flags=re.IGNORECASE)
+        if perm_m and not is_win:
+            target_path = perm_m.group(1)
+            notes.append(f"Permission denied on '{target_path}'")
+            add_fix(f"chmod +x {target_path} && {cmd}", f"Make '{target_path}' executable")
+
+        cnf_m = re.search(r"(?:command not found|not recognized as an internal):\s*([A-Za-z0-9_.-]+)", err_text, flags=re.IGNORECASE)
+        if cnf_m:
+            missing_bin = cnf_m.group(1)
+            notes.append(f"Executable '{missing_bin}' not found")
+            if is_mac and shutil.which("brew"):
+                add_fix(f"brew install {missing_bin}", f"Install '{missing_bin}' with Homebrew")
+            elif shutil.which("apt-get"):
+                add_fix(f"sudo apt-get install -y {missing_bin}", f"Install '{missing_bin}' via apt")
+
+        if "econnrefused" in err_lower or "connection refused" in err_lower:
+            notes.append("Target local service refused connection")
+            if (root / "docker-compose.yml").exists() or (root / "compose.yml").exists():
+                add_fix("docker compose up -d", "Start backing compose services")
 
     # 1. Python `-m <module>` failures (e.g. `python3 -m pytest ...` -> No module named pytest)
     if tokens[0] in ("python", "python3", "py") or tokens[0].endswith(("python", "python3", "python.exe")):
@@ -181,6 +246,11 @@ def diagnose_command_failure(
     # 8. Port conflict / network server heuristics
     if re.search(r"\b(dev|serve|server|start|uvicorn|gunicorn|next)\b", cmd):
         add_fix("lsof -i :3000" if not is_win else "netstat -ano | findstr :3000", "Check if port 3000 is already in use")
+
+    if err_text:
+        tail_lines = [ln.strip() for ln in err_text.splitlines() if ln.strip()][-4:]
+        if tail_lines:
+            notes.append("Stderr: " + " | ".join(tail_lines)[:420])
 
     return {
         "fixes": fixes[:6],

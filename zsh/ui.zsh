@@ -40,11 +40,22 @@ function _cue_unhook_current_shell() {
 
 # Public CLI command `cue`
 function cue() {
+  if [[ "$1" == "jump" || "$1" == "j" ]]; then
+    shift
+    local jump_target
+    jump_target="$(_cue_exec jump --print-path "$@")"
+    local jrc=$?
+    if (( jrc == 0 )) && [[ -n "$jump_target" && -d "$jump_target" ]]; then
+      builtin cd "$jump_target"
+    fi
+    return $jrc
+  fi
+
   _cue_exec "$@"
   local rc=$?
-  # Refresh in-memory cache after commands that mutate context/suggestions/models/token
+  # Refresh in-memory cache after commands that mutate context/suggestions/models/token/pins
   case "$1" in
-    onboard|token|key|fix|analyze|suggest|ask|prompt|settings|models|context|config)
+    onboard|token|key|fix|analyze|suggest|ask|prompt|settings|models|context|config|pin|pins|unpin|run)
       _cue_load_dir_cache "$PWD" 2>/dev/null
       if [[ "$1" == "settings" || "$1" == "token" || "$1" == "key" ]] && (( _CUE_AI_ENABLED )); then
         if (( ${_CUE_PROJ_SRCS[(Ie)ai]} == 0 )); then

@@ -33,6 +33,7 @@ SENSITIVE_CMD_PATTERNS = [
 MAX_RECENT_COMMANDS = 80
 MAX_AI_TURNS = 12
 MAX_CACHED_SUGGESTIONS = 16
+MAX_PINNED_COMMANDS = 25
 
 
 def is_sensitive_command(cmd: str) -> bool:
@@ -103,6 +104,7 @@ class ContextManager:
             "fingerprint": "",
             "analysis": {},
             "recent_commands": [],
+            "pinned_commands": [],
             "ai_context": {
                 "summary": "",
                 "turns": [],
@@ -170,6 +172,10 @@ class ContextManager:
         sugs = ctx.get("cached_suggestions", [])
         if len(sugs) > MAX_CACHED_SUGGESTIONS:
             ctx["cached_suggestions"] = sugs[:MAX_CACHED_SUGGESTIONS]
+
+        pins = ctx.get("pinned_commands", [])
+        if len(pins) > MAX_PINNED_COMMANDS:
+            ctx["pinned_commands"] = pins[:MAX_PINNED_COMMANDS]
 
         if self._serialized_size(ctx) <= limit:
             return ctx
@@ -293,6 +299,49 @@ class ContextManager:
 
         self.save_project(ctx)
         return ctx
+
+    def pin_command(self, directory: str | Path, command: str, reason: str = "") -> dict[str, Any] | None:
+        """Bookmark a command/snippet for the current project (supports <arg> tab-stops)."""
+        cmd = " ".join(command.strip().splitlines()).strip()
+        if not cmd or len(cmd) > 300 or is_sensitive_command(cmd):
+            return None
+        ctx = self.load_project(directory)
+        pins: list[dict[str, Any]] = ctx.setdefault("pinned_commands", [])
+        now = int(time.time())
+        clean_reason = " ".join(reason.strip().splitlines()).strip()[:75] or "Pinned snippet"
+        pins = [p for p in pins if isinstance(p, dict) and p.get("cmd") != cmd]
+        pins.insert(0, {"cmd": cmd, "reason": clean_reason, "ts": now})
+        ctx["pinned_commands"] = pins[:MAX_PINNED_COMMANDS]
+        self.save_project(ctx)
+        return ctx
+
+    def unpin_command(self, directory: str | Path, target: str) -> tuple[bool, list[dict[str, Any]]]:
+        """Remove a bookmarked command matching exact command string (or 1-based index)."""
+        ctx = self.load_project(directory)
+        pins: list[dict[str, Any]] = [p for p in ctx.get("pinned_commands", []) if isinstance(p, dict)]
+        if not pins:
+            return False, []
+        t = target.strip()
+        removed = False
+        if t.isdigit():
+            idx = int(t) - 1
+            if 0 <= idx < len(pins):
+                pins.pop(idx)
+                removed = True
+        else:
+            new_pins = [p for p in pins if p.get("cmd") != t]
+            if len(new_pins) != len(pins):
+                pins = new_pins
+                removed = True
+        if removed:
+            ctx["pinned_commands"] = pins
+            self.save_project(ctx)
+        return removed, pins
+
+    def list_pinned(self, directory: str | Path) -> list[dict[str, Any]]:
+        """Return pinned commands/bookmarks for directory's project."""
+        ctx = self.load_project(directory)
+        return [p for p in ctx.get("pinned_commands", []) if isinstance(p, dict) and p.get("cmd")]
 
     def append_ai_turn(
         self,

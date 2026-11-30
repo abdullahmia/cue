@@ -1277,7 +1277,10 @@ class AIClient:
             cmd = cmd[2:].strip()
         if not cmd or len(cmd) > 220:
             return ""
-        if re.search(r"<[A-Za-z0-9_.-]{2,}>", cmd) or "YOUR_API_KEY" in cmd or "YOUR_TOKEN" in cmd:
+        if "YOUR_API_KEY" in cmd or "YOUR_TOKEN" in cmd or "<exact " in cmd:
+            return ""
+        # Allow concise single-token argument tab-stops (<branch>, <port>), reject multi-word placeholders
+        if re.search(r"<[^>\s]+\s+[^>]+>", cmd):
             return ""
         if re.search(r"(?:^|\s|;|&)(?:rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+/(\s|$)|:\(\)\s*\{|mkfs\.|dd\s+if=/dev/)", cmd):
             return ""
@@ -1607,7 +1610,7 @@ class AIClient:
         if partial_input:
             compact_project["input"] = partial_input
         if error_context:
-            compact_project["error"] = error_context[:300]
+            compact_project["error"] = error_context[:1200]
 
         messages.append({"role": "user", "content": json.dumps(compact_project, separators=(",", ":"), ensure_ascii=False)})
         return messages

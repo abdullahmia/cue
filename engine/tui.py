@@ -881,3 +881,121 @@ def render_history_table(theme: Theme, project_name: str, recent_commands: list[
     for line in draw_card(theme, hdr, theme.dim(f"{len(items[:limit])} shown"), body, width=88):
         print("  " + line)
     print("")
+
+
+def tui_jump_project(entries: list[dict[str, Any]], initial_query: str = "") -> dict[str, Any] | None:
+    """Interactive fuzzy/arrow-key project jumper rendered on stderr so stdout stays clean for cd."""
+    if not entries or not sys.stdin.isatty() or not sys.stderr.isatty():
+        return None
+
+    use_color = not bool(os.environ.get("NO_COLOR")) and sys.stderr.isatty()
+    err_theme = Theme(enabled=use_color)
+    err_out = sys.stderr
+
+    def _draw_err(lines: list[str], prev: int) -> int:
+        if prev > 0:
+            err_out.write(f"\033[{prev}A\r\033[J")
+        err_out.write("\n".join("  " + ln for ln in lines) + "\n")
+        err_out.flush()
+        return len(lines)
+
+    query = initial_query.strip()
+    idx = 0
+    scroll = 0
+    drawn = 0
+    err_out.write("\033[?25l")
+    err_out.flush()
+    try:
+        with _CbreakMode():
+            while True:
+                q_low = query.lower()
+                filtered = [
+                    p
+                    for p in entries
+                    if not q_low
+                    or q_low in str(p.get("name", "")).lower()
+                    or q_low in str(p.get("project_path", "")).lower()
+                    or q_low in " ".join(p.get("stacks", [])).lower()
+                ]
+                if filtered:
+                    idx = max(0, min(idx, len(filtered) - 1))
+                else:
+                    idx = 0
+
+                cols, rows_h = term_size()
+                box_w = min(92, max(58, cols - 4))
+                inner_w = box_w - 2
+                vis = max(4, min(max(1, len(filtered)), int(rows_h * 0.6) - 6))
+                if idx < scroll:
+                    scroll = idx
+                elif idx >= scroll + vis:
+                    scroll = idx - vis + 1
+
+                name_w = 20
+                stack_w = 18
+                age_w = 8
+                path_w = max(12, inner_w - name_w - stack_w - age_w - 11)
+
+                body: list[str] = [
+                    f"  {err_theme.cyan('❯')} Filter: {err_theme.bold(query)}{err_theme.cyan('▌')}",
+                    "---",
+                ]
+                if not filtered:
+                    body.append(f"  {err_theme.dim('No matching projects. Backspace to clear filter.')}")
+                else:
+                    for r in range(scroll, min(len(filtered), scroll + vis)):
+                        p = filtered[r]
+                        is_cur = r == idx
+                        ptr = "❯" if is_cur else " "
+                        name = truncate_plain(str(p.get("name", "")), name_w).ljust(name_w)
+                        stacks = truncate_plain(", ".join(p.get("stacks", [])[:2]) or "General", stack_w).ljust(stack_w)
+                        age = format_age(float(p.get("age_days", 0.0))).rjust(age_w)
+                        ppath = truncate_plain(str(p.get("project_path", "")), path_w)
+                        if is_cur:
+                            row_txt = f" {ptr} {name}  {stacks}  {age}  {ppath} "
+                            body.append(err_theme.pill_selected(pad_visible(row_txt, inner_w)))
+                        else:
+                            body.append(
+                                f" {ptr} {err_theme.bold(name)}  {err_theme.cyan(stacks)}  {err_theme.dim(age)}  {err_theme.slate(ppath)}"
+                            )
+
+                hdr = f"{err_theme.bold(err_theme.cyan('✦ cue'))} {err_theme.slate('·')} {err_theme.bold('Jump to Project')}"
+                card = draw_card(
+                    err_theme,
+                    hdr,
+                    err_theme.dim(f"{len(filtered)}/{len(entries)} projects"),
+                    body,
+                    footer="Type to filter · ↑/↓ select · Enter jump · Esc cancel",
+                    width=box_w,
+                )
+                drawn = _draw_err(card, drawn)
+
+                key = read_key(already_raw=True)
+                if key in ("ESC", "CTRL_C"):
+                    return None
+                if key == "ENTER":
+                    return filtered[idx] if filtered else None
+                if key == "UP":
+                    if filtered:
+                        idx = (idx - 1) % len(filtered)
+                elif key == "DOWN":
+                    if filtered:
+                        idx = (idx + 1) % len(filtered)
+                elif key == "BACKSPACE":
+                    if query:
+                        query = query[:-1]
+                        idx = 0
+                        scroll = 0
+                elif key == "SPACE":
+                    query += " "
+                    idx = 0
+                    scroll = 0
+                elif len(key) == 1 and ord(key) >= 32:
+                    query += key
+                    idx = 0
+                    scroll = 0
+    finally:
+        if drawn > 0:
+            err_out.write(f"\033[{drawn}A\r\033[J")
+        err_out.write("\033[?25h")
+        err_out.flush()

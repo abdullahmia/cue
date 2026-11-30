@@ -139,7 +139,7 @@
       <a href="#" class="flex items-center gap-2.5 group">
         <span class="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300 font-mono text-base group-hover:scale-105 transition-transform">✦</span>
         <span class="font-mono font-bold text-lg tracking-tight text-white">cue</span>
-        <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-400">v0.2.1</span>
+        <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-400">v0.3.0</span>
       </a>
 
       <nav class="hidden md:flex items-center gap-7 text-sm text-slate-300">
@@ -708,8 +708,16 @@ cd $HOME\cue
               <span class="text-slate-300">Trigger instant AI refresh</span>
               <kbd class="px-2 py-0.5 font-mono text-xs bg-[#0d1117] border border-white/15 rounded text-cyan-300">Ctrl+Space</kbd>
             </div>
+            <div class="flex items-center justify-between py-2 border-b border-white/5">
+              <span class="text-slate-300">Quick Project Jump switcher</span>
+              <kbd class="px-2 py-0.5 font-mono text-xs bg-[#0d1117] border border-white/15 rounded text-emerald-300">Ctrl+X J</kbd>
+            </div>
+            <div class="flex items-center justify-between py-2 border-b border-white/5">
+              <span class="text-slate-300">Capture stderr for last failure</span>
+              <kbd class="px-2 py-0.5 font-mono text-xs bg-[#0d1117] border border-white/15 rounded text-rose-300">Ctrl+X Ctrl+F</kbd>
+            </div>
             <div class="flex items-center justify-between py-2">
-              <span class="text-slate-300">Dismiss dropdown</span>
+              <span class="text-slate-300">Dismiss dropdown / safety warning</span>
               <div class="flex gap-1"><kbd class="px-2 py-0.5 font-mono text-xs bg-[#0d1117] border border-white/15 rounded text-slate-300">Esc</kbd><kbd class="px-2 py-0.5 font-mono text-xs bg-[#0d1117] border border-white/15 rounded text-slate-300">Ctrl+G</kbd></div>
             </div>
           </div>
@@ -736,6 +744,14 @@ cd $HOME\cue
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 py-2 border-b border-white/5">
               <code class="font-mono text-xs text-slate-200">cue token -p gemini · cue models</code>
               <span class="text-xs text-slate-400 sm:text-right">Set provider keys &amp; inspect models</span>
+            </div>
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 py-2 border-b border-white/5">
+              <code class="font-mono text-xs text-slate-200">cue pin "ssh -L &lt;port&gt;:..." · cue jump</code>
+              <span class="text-xs text-slate-400 sm:text-right">Project bookmarks, &lt;arg&gt; tab-stops &amp; jump</span>
+            </div>
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 py-2 border-b border-white/5">
+              <code class="font-mono text-xs text-slate-200">cue run &lt;cmd&gt; · cue fix --rerun</code>
+              <span class="text-xs text-slate-400 sm:text-right">Capture real stderr for accurate error fixes</span>
             </div>
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 py-2">
               <code class="font-mono text-xs text-rose-300">cue uninstall</code>
@@ -937,7 +953,7 @@ cd $HOME\cue
         typed: 'cue ask "what is the version of this plugin?"',
         mode: 'ASK CLI',
         errBanner: false,
-        answer: 'cue plugin version is 0.2.1 (check anytime via cue --version)',
+        answer: 'cue plugin version is 0.3.0 (check anytime via cue --version)',
         items: [
           { badge: '✦ AI', tone: 'text-cyan-300', cmd: 'cue --version', reason: 'Print installed cue version' },
           { badge: '✦ AI', tone: 'text-cyan-300', cmd: 'cue status', reason: 'Show model, prompt & storage status' },
