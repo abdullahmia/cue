@@ -22,9 +22,14 @@ if (-not (Test-Path $PROFILE)) {
 
 $sourceLine = ". `"$PsAdapter`""
 $existing = Get-Content -Path $PROFILE -Raw -ErrorAction SilentlyContinue
-if ($existing -and $existing.Contains("powershell\cue.ps1")) {
+if ($existing -and $existing.Contains($sourceLine)) {
     Write-Host "  ✓ Already configured in $PROFILE" -ForegroundColor Green
 } else {
+    if ($existing -and $existing.Contains("powershell\cue.ps1")) {
+        $filtered = (Get-Content -Path $PROFILE -ErrorAction SilentlyContinue) | Where-Object { $_ -notmatch "powershell\\cue\.ps1|# (cue|tawh) - Smart AI PowerShell" }
+        Set-Content -Path $PROFILE -Value $filtered
+        Write-Host "  ✓ Replaced previous cue loader path in $PROFILE" -ForegroundColor Green
+    }
     Add-Content -Path $PROFILE -Value "`n# cue - Smart AI PowerShell autocomplete & error-fix assistant`n$sourceLine"
     Write-Host "  ✓ Added cue loader to $PROFILE" -ForegroundColor Green
 }

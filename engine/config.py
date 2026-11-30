@@ -20,13 +20,13 @@ DEFAULT_FREE_MODELS = [
     "openrouter/free",
     "google/gemma-4-26b-a4b-it:free",
     "google/gemma-4-31b-it:free",
-    "qwen/qwen3-coder:free",
     "mistralai/mistral-small-3.1-24b-instruct:free",
     "meta-llama/llama-3.3-70b-instruct:free",
-    "nvidia/nemotron-3.5-lightning:free",
     "google/gemma-3-27b-it:free",
     "google/gemma-3-12b-it:free",
+    "qwen/qwen3-coder:free",
     "qwen/qwen3-14b:free",
+    "nvidia/nemotron-3.5-lightning:free",
     "deepseek/deepseek-r1-0528:free",
 ]
 

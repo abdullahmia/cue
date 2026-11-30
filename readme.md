@@ -1,6 +1,6 @@
 # cue - Smart AI Zsh Autocomplete & Project History Dropdown
 
-> **Latest Release: [`v0.2.0`](https://github.com/abdullahmia/Cue/releases/tag/v0.2.0)** · Multi-Provider AI (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, & Ollama Local)
+> **Latest Release: [`v0.2.1`](https://github.com/abdullahmia/cue/releases/tag/v0.2.1)** · Multi-Provider AI (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, & Ollama Local)
 
 `cue` is a modern Zsh plugin that pairs **inline ghost-text suggestions** and an **interactive Up/Down arrow dropdown** with **automatic project analysis**, **project-scoped command history**, and **multi-provider AI** (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, and local Ollama).
 
@@ -68,7 +68,7 @@
 ### Option 1: One-Line Installer (macOS / Linux)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/abdullahmia/Cue/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/abdullahmia/cue/main/install.sh | bash
 ```
 
 This clones `cue` into `~/.local/share/cue` (override with `CUE_INSTALL_DIR`), makes `bin/cue` executable, links Oh My Zsh if detected, and appends `source ".../cue.plugin.zsh"` to `~/.zshrc` (and `bash/cue.bash` to `~/.bashrc` when present).
@@ -84,8 +84,8 @@ source ~/.zshrc
 ### Option 2: Homebrew (macOS / Linux)
 
 ```zsh
-brew tap abdullahmia/cue https://github.com/abdullahmia/Cue.git
-brew install abdullahmia/cue/cue-zsh
+brew tap abdullahmia/cue https://github.com/abdullahmia/cue.git
+brew update && brew install abdullahmia/cue/cue-zsh
 ```
 
 Activate the Zsh plugin in `~/.zshrc` and reload:
@@ -102,7 +102,7 @@ source ~/.zshrc
 **Oh My Zsh:**
 
 ```zsh
-git clone https://github.com/abdullahmia/Cue.git "${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}/plugins/cue"
+git clone https://github.com/abdullahmia/cue.git "${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}/plugins/cue"
 ```
 
 Add `cue` to `plugins=(...)` in `~/.zshrc` and run `source ~/.zshrc`:
@@ -114,14 +114,14 @@ plugins=(git cue)
 **Zinit:**
 
 ```zsh
-zinit light abdullahmia/Cue
+zinit light abdullahmia/cue
 ```
 
 **Sheldon (`~/.config/sheldon/plugins.toml`):**
 
 ```toml
 [plugins.cue]
-github = "abdullahmia/Cue"
+github = "abdullahmia/cue"
 ```
 
 ---
@@ -129,7 +129,7 @@ github = "abdullahmia/Cue"
 ### Option 4: Manual Clone
 
 ```zsh
-git clone https://github.com/abdullahmia/Cue.git ~/.local/share/cue
+git clone https://github.com/abdullahmia/cue.git ~/.local/share/cue
 cd ~/.local/share/cue
 ./install.sh
 source ~/.zshrc
@@ -146,7 +146,7 @@ source ~/.local/share/cue/cue.plugin.zsh
 ### Option 5: Windows PowerShell (`powershell.exe` or `pwsh`)
 
 ```powershell
-git clone https://github.com/abdullahmia/Cue.git $HOME\cue
+git clone https://github.com/abdullahmia/cue.git $HOME\cue
 cd $HOME\cue
 .\install.ps1
 ```
@@ -169,8 +169,8 @@ source ~/.local/share/cue/bash/cue.bash
 
 ### Updating & Uninstalling
 
-- **Update (One-Line / Git):** re-run `curl -fsSL https://raw.githubusercontent.com/abdullahmia/Cue/main/install.sh | bash` (or `git -C ~/.local/share/cue pull`).
-- **Update (Homebrew):** `brew update && brew upgrade cue-zsh`
+- **Update (One-Line / Git):** re-run `curl -fsSL https://raw.githubusercontent.com/abdullahmia/cue/main/install.sh | bash` (updates `~/.local/share/cue`, refreshes `~/.zshrc`, and stops old daemon cleanly).
+- **Update (Homebrew):** `brew update && brew upgrade cue-zsh && cue daemon --stop`
 - **Uninstall:** run `cue uninstall` (interactive prompt lets you keep or purge `~/.cue` data; removes `~/.zshrc` / `~/.bashrc` / Oh My Zsh hooks cleanly). For Homebrew installs, also run `brew uninstall cue-zsh`.
 
 ---

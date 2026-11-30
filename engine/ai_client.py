@@ -41,7 +41,7 @@ from .config import (
 
 OPENROUTER_BASE_URL = AI_PROVIDERS["openrouter"]["base_url"]
 APP_TITLE = "cue-zsh"
-APP_REFERER = "https://github.com/abdullahmia/Cue"
+APP_REFERER = "https://github.com/abdullahmia/cue"
 
 SYSTEM_CA_BUNDLES = (
     "/etc/ssl/cert.pem",
@@ -711,7 +711,7 @@ class AIClient:
             extra = sorted(
                 [m for m in models if m["id"] not in ordered and is_free_model(m["id"], m)],
                 key=lambda m: (
-                    1 if ("-vl" in m["id"].lower() or "vision" in m["id"].lower()) else 0,
+                    1 if any(k in m["id"].lower() for k in ("-vl", "vision", "reasoning")) else 0,
                     -int(m.get("context_length", 0)),
                 ),
             )
@@ -876,7 +876,7 @@ class AIClient:
         model_id: str,
         messages: list[dict[str, str]],
         timeout: float = 9.0,
-        max_tokens: int = 900,
+        max_tokens: int = 1400,
     ) -> dict[str, Any]:
         payload = {
             "model": model_id,
@@ -1558,7 +1558,7 @@ class AIClient:
 
         system_parts = [
             f"You are cue ({os_name}/{shell_name} project-aware terminal assistant).",
-            'Return ONLY valid JSON without markdown: {"suggestions":[{"cmd":"<exact command>","reason":"<3-7 words>"}],"summary":"<concise project note or direct answer>"}.',
+            'Return ONLY raw valid JSON immediately (no markdown fences, no <think> preamble): {"suggestions":[{"cmd":"<exact command>","reason":"<3-7 words>"}],"summary":"<concise project note or direct answer>"}.',
             "Rules:",
             "1. Suggest 6-12 safe, single-line, immediately runnable commands grounded strictly in the provided project context (stacks, package_manager, scripts, files/tree, git state, and recent commands).",
             "2. Use the project's exact package manager (e.g. pnpm vs npm, uv vs pip), real detected scripts/targets, and real paths from 'tree' or 'git.changed'. Never invent non-existent scripts, targets, or placeholder arguments like <file>.",
