@@ -1,6 +1,6 @@
 # cue - Smart AI Zsh Autocomplete & Project History Dropdown
 
-> **Latest Release: [`v0.3.0`](https://github.com/abdullahmia/cue/releases/tag/v0.3.0)** · Tab-Stops, Safety Guard, Stderr Capture, Bookmarks, Project Jump & Multi-Provider AI
+> **Latest Release: [`v0.3.1`](https://github.com/abdullahmia/cue/releases/tag/v0.3.1)** · Per-Session Project Isolation, Tab-Stops, Safety Guard, Stderr Capture, Bookmarks & Project Jump
 
 `cue` is a modern Zsh plugin that pairs **inline ghost-text suggestions** and an **interactive Up/Down arrow dropdown** with **automatic project analysis**, **project-scoped command history**, and **multi-provider AI** (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, and local Ollama).
 
@@ -19,7 +19,7 @@
     - `↺ Recent`: Recent commands executed in the current project (max 3 in suggestion box)
     - `✦ AI`: Smart, project-aware commands from your configured AI provider (max 12)
     - `⚙ Script`: Auto-detected runnable scripts, CI workflow commands, `.env.example` setup, and offline git branches (`git switch ...`)
-    - `⌘ Hist`: Global shell history
+    - Strict per-session & per-project isolation (commands run in one project terminal never leak into another project)
   - **Smarter Argument Tab-Stops & Safety Guard**: Highlighted `<placeholder>` tokens (`<branch>`, `<port>`, `<service>`) jump cleanly on `Tab` and replace on first keystroke; destructive commands (`rm -rf`, `git push --force`, `git reset --hard`, `docker system prune`, `DROP TABLE`, etc.) prompt a second `Enter` confirmation before running.
   - **Quick Project Jump (`cue jump`) & Real Stderr Capture (`cue run` / `cue fix --rerun`)**: Switch tracked projects via fuzzy arrow-key card (`Ctrl+X J`), and capture actual stderr/stdout for deeper error fixes (`Ctrl+X Ctrl+F`).
   - Pure Zsh in-memory + TSV cache lookups keep keystrokes instantaneous; AI calls run asynchronously via a FIFO + `zle -F` file descriptor.

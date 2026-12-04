@@ -4,7 +4,7 @@ if [[ -z "${BASH_VERSION:-}" ]]; then
   return 0 2>/dev/null || exit 0
 fi
 
-export CUE_VERSION="0.3.0"
+export CUE_VERSION="0.3.1"
 export CUE_PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -z "${CUE_HOME:-}" ]]; then
   if [[ -d "$HOME/.cue" && ( -f "$HOME/.cue/.cue_home" || -f "$HOME/.cue/config.json" || ( -d "$HOME/.cue/projects" && -d "$HOME/.cue/cache" ) ) ]]; then
@@ -50,6 +50,43 @@ cue() {
 
 _CUE_BASH_LAST_DIR=""
 _CUE_BASH_LAST_HIST=""
+_CUE_BASH_SESS_LINES=()
+
+_cue_bash_resolve_root() {
+  local cur home_real
+  cur="$(cd "$1" 2>/dev/null && pwd -P)" || cur="$1"
+  home_real="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_real="$HOME"
+  local walk="$cur"
+  while [[ -n "$walk" && "$walk" != "/" && "$walk" != "$home_real" ]]; do
+    if [[ -e "$walk/.git" ]]; then
+      printf '%s\n' "$walk"
+      return 0
+    fi
+    walk="${walk%/*}"
+    [[ -z "$walk" ]] && walk="/"
+  done
+  printf '%s\n' "$cur"
+}
+
+_cue_bash_session_record() {
+  local dir="$1" cmd="$2" code="$3"
+  local clean="${cmd//$'\n'/ }"
+  clean="${clean//$'\t'/ }"
+  [[ -z "$clean" || "$clean" == "cue" || "$clean" == cue\ * ]] && return 0
+  if [[ "$clean" =~ sk-or-v1-|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,} ]]; then
+    return 0
+  fi
+  local root="$(_cue_bash_resolve_root "$dir")"
+  local entry="${root}"$'\t'"${clean}"$'\t'"${code}"
+  local -a next=("$entry")
+  local item prefix="${root}"$'\t'"${clean}"$'\t'
+  for item in "${_CUE_BASH_SESS_LINES[@]}"; do
+    [[ "$item" == "$prefix"* ]] && continue
+    next+=("$item")
+    (( ${#next[@]} >= 150 )) && break
+  done
+  _CUE_BASH_SESS_LINES=("${next[@]}")
+}
 
 _cue_bash_prompt_hook() {
   local last_exit=$?
@@ -75,6 +112,7 @@ _cue_bash_prompt_hook() {
   if [[ -n "$cmd" && "$hist_entry" != "$_CUE_BASH_LAST_HIST" ]]; then
     _CUE_BASH_LAST_HIST="$hist_entry"
     if [[ "$cmd" != cue* ]]; then
+      _cue_bash_session_record "$PWD" "$cmd" "$last_exit"
       if (( last_exit != 0 && last_exit != 130 )); then
         PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli record --dir "$PWD" --exit-code "$last_exit" --no-ai -- "$cmd" >/dev/null 2>&1
         PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli fix --dir "$PWD" --exit-code "$last_exit" --no-ai "$cmd" 2>/dev/null
@@ -93,17 +131,42 @@ _cue_bash_dropdown() {
   pybin="$(_cue_bash_python)"
   [[ -z "$pybin" ]] && return 0
 
+  local sess_blob=""
+  local cur_root
+  cur_root="$(_cue_bash_resolve_root "$PWD")"
+  local item
+  for item in "${_CUE_BASH_SESS_LINES[@]}"; do
+    if [[ "$item" == "${cur_root}"$'\t'* ]]; then
+      sess_blob+="${item#*$'\t'}"$'\n'
+    fi
+  done
+
   local selected
-  selected="$(PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -c '
-import os, sys, termios, tty
+  selected="$(CUE_BASH_SESS="$sess_blob" PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -c '
+import os, sys, termios, time, tty
 from pathlib import Path
 from engine.config import load_config
-from engine.context_manager import ContextManager
+from engine.context_manager import ContextManager, resolve_project_root
 from engine.suggester import build_ranked_suggestions
 
 cfg = load_config()
 cm = ContextManager(config=cfg)
+root = resolve_project_root(os.getcwd())
 ctx = cm.load_project(os.getcwd())
+proj_name = ctx.get("name") or root.name or str(root)
+existing_cmds = {str(e.get("cmd", "")) for e in ctx.get("recent_commands", []) if isinstance(e, dict)}
+now = int(time.time())
+for raw_line in reversed(os.environ.get("CUE_BASH_SESS", "").splitlines()):
+    if "\t" not in raw_line:
+        continue
+    scmd, scode = raw_line.split("\t", 1)
+    if scmd and scmd not in existing_cmds:
+        existing_cmds.add(scmd)
+        try:
+            ec = int(scode)
+        except ValueError:
+            ec = 0
+        ctx.setdefault("recent_commands", []).append({"cmd": scmd, "exit_code": ec, "ts": now, "count": 1})
 query = sys.argv[1] if len(sys.argv) > 1 else ""
 items = build_ranked_suggestions(ctx, partial_input=query, limit=12, ai_enabled=bool(cfg.get("ai_suggestions_enabled", False)))
 if not items:
@@ -117,9 +180,10 @@ old = termios.tcgetattr(fd)
 idx = 0
 visible = items[:8]
 out = sys.stderr
+hdr = f"╭─ ✦ cue · {proj_name[:18]} · ↑/↓ select · Enter fill · Esc cancel ─────────╮"[:72]
 
 def render():
-    out.write("\r\n\033[38;5;240m╭─ cue · ↑/↓ select · Enter fill · Esc cancel ───────────────────────╮\033[0m\r\n")
+    out.write(f"\r\n\033[38;5;240m{hdr}\033[0m\r\n")
     for i, it in enumerate(visible):
         ptr = "❯" if i == idx else " "
         src = it["source"].upper()[:3]

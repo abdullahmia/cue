@@ -20,24 +20,22 @@ typeset -ga _CUE_ITEMS_SRC
 typeset -ga _CUE_ITEMS_CMD
 typeset -ga _CUE_ITEMS_REASON
 
-function _cue_collect_recent_history() {
-  local -i limit=120
-  local -i id="$HISTCMD"
-  local -i min_id=$(( id > limit ? id - limit : 1 ))
-  local cmd
+typeset -ga _CUE_SESS_LOCAL_CMDS
+typeset -ga _CUE_SESS_LOCAL_REASONS
 
+function _cue_collect_recent_history() {
+  local cur_root="${1:-${_CUE_ACTIVE_ROOT:-$(_cue_resolve_git_root "$PWD")}}"
   _CUE_HIST_LIST=()
-  typeset -A _seen_hist
-  while (( id >= min_id )); do
-    if (( $+history[$id] )); then
-      cmd="${history[$id]}"
-      cmd="${cmd//$'\n'/ }"
-      if [[ -n "$cmd" && -z "${_seen_hist[$cmd]}" ]]; then
-        _seen_hist[$cmd]=1
-        _CUE_HIST_LIST+=("$cmd")
-      fi
+  _CUE_SESS_LOCAL_CMDS=()
+  _CUE_SESS_LOCAL_REASONS=()
+  local -i i n=${#_CUE_SESS_CMDS}
+  for (( i=1; i<=n; i++ )); do
+    if [[ "${_CUE_SESS_ROOTS[$i]}" == "$cur_root" && -n "${_CUE_SESS_CMDS[$i]}" ]]; then
+      _CUE_HIST_LIST+=("${_CUE_SESS_CMDS[$i]}")
+      _CUE_SESS_LOCAL_CMDS+=("${_CUE_SESS_CMDS[$i]}")
+      _CUE_SESS_LOCAL_REASONS+=("${_CUE_SESS_REASONS[$i]}")
+      (( ${#_CUE_SESS_LOCAL_CMDS} >= 80 )) && break
     fi
-    (( id-- ))
   done
 }
 
@@ -61,11 +59,27 @@ function _cue_refresh_suggestions() {
   _CUE_GHOST_CMD=""
 
   typeset -A seen_cmds
-  local -i i n=${#_CUE_PROJ_CMDS}
+  local -i i n=${#_CUE_PROJ_CMDS} s_idx sn
   local src cmd reason
+  local cur_root="${_CUE_ACTIVE_ROOT:-$(_cue_resolve_git_root "$PWD")}"
+  _cue_collect_recent_history "$cur_root"
+  sn=${#_CUE_SESS_LOCAL_CMDS}
 
   if [[ "$_CUE_MODE" == "history" ]]; then
-    # 1. Project recent history first
+    # 1. Current session commands for this project/directory first
+    for (( s_idx=1; s_idx<=sn; s_idx++ )); do
+      cmd="${_CUE_SESS_LOCAL_CMDS[$s_idx]}"
+      reason="${_CUE_SESS_LOCAL_REASONS[$s_idx]}"
+      if _cue_matches_query "$cmd" "$trimmed" && [[ -z "${seen_cmds[$cmd]}" ]]; then
+        seen_cmds[$cmd]=1
+        _CUE_ITEMS_SRC+=("proj")
+        _CUE_ITEMS_CMD+=("$cmd")
+        _CUE_ITEMS_REASON+=("$reason")
+      fi
+      (( ${#_CUE_ITEMS_CMD} >= 60 )) && break
+    done
+
+    # 2. Project recent history (scoped strictly to this project)
     for (( i=1; i<=n; i++ )); do
       src="${_CUE_PROJ_SRCS[$i]}"
       [[ "$src" != "proj" ]] && continue
@@ -77,21 +91,10 @@ function _cue_refresh_suggestions() {
         _CUE_ITEMS_CMD+=("$cmd")
         _CUE_ITEMS_REASON+=("$reason")
       fi
-    done
-
-    # 2. Global Zsh history
-    _cue_collect_recent_history
-    for cmd in "${_CUE_HIST_LIST[@]}"; do
-      if _cue_matches_query "$cmd" "$trimmed" && [[ -z "${seen_cmds[$cmd]}" ]]; then
-        seen_cmds[$cmd]=1
-        _CUE_ITEMS_SRC+=("hist")
-        _CUE_ITEMS_CMD+=("$cmd")
-        _CUE_ITEMS_REASON+=("Shell history")
-      fi
       (( ${#_CUE_ITEMS_CMD} >= 60 )) && break
     done
 
-    # 3. Append fixes, scripts, and AI (only when AI is enabled)
+    # 3. Append fixes, pins, scripts, and AI for this project only (only when AI is enabled)
     for (( i=1; i<=n; i++ )); do
       cmd="${_CUE_PROJ_CMDS[$i]}"
       src="${_CUE_PROJ_SRCS[$i]}"
@@ -106,8 +109,7 @@ function _cue_refresh_suggestions() {
     done
   else
     # Smart suggestion box order:
-    # 0) active fix/retry -> 0b) Pinned -> 1) Recent (max 3) -> 2) AI (max 12) -> 3) Others (Script & Hist)
-    _cue_collect_recent_history
+    # 0) active fix/retry -> 0b) Pinned -> 1) Session/Project Recent (max 3) -> 2) AI (max 12) -> 3) Others (Scripts & extra recents)
     local -a fix_s fix_c fix_r
     local -a pin_s pin_c pin_r
     local -a rec_s rec_c rec_r
@@ -119,6 +121,24 @@ function _cue_refresh_suggestions() {
     local pass
     for pass in prefix substr; do
       [[ "$pass" == "prefix" && -z "$trimmed" ]] && continue
+      for (( s_idx=1; s_idx<=sn; s_idx++ )); do
+        cmd="${_CUE_SESS_LOCAL_CMDS[$s_idx]}"
+        reason="${_CUE_SESS_LOCAL_REASONS[$s_idx]}"
+        [[ -n "$trimmed" && "$cmd" == "$trimmed" ]] && continue
+        [[ -n "${seen_cmds[$cmd]}" ]] && continue
+        if [[ "$pass" == "prefix" ]]; then
+          [[ "${(L)cmd}" != "$lc_q"* ]] && continue
+        else
+          _cue_matches_query "$cmd" "$trimmed" || continue
+        fi
+        seen_cmds[$cmd]=1
+        if (( ${#rec_c} < 3 )); then
+          rec_s+=("proj"); rec_c+=("$cmd"); rec_r+=("$reason")
+        else
+          oth_s+=("proj"); oth_c+=("$cmd"); oth_r+=("$reason")
+        fi
+      done
+
       for (( i=1; i<=n; i++ )); do
         cmd="${_CUE_PROJ_CMDS[$i]}"
         src="${_CUE_PROJ_SRCS[$i]}"
@@ -156,19 +176,6 @@ function _cue_refresh_suggestions() {
             oth_s+=("$src"); oth_c+=("$cmd"); oth_r+=("$reason")
             ;;
         esac
-      done
-
-      for cmd in "${_CUE_HIST_LIST[@]}"; do
-        [[ -n "$trimmed" && "$cmd" == "$trimmed" ]] && continue
-        [[ -n "${seen_cmds[$cmd]}" ]] && continue
-        if [[ "$pass" == "prefix" ]]; then
-          [[ "${(L)cmd}" != "$lc_q"* ]] && continue
-        else
-          _cue_matches_query "$cmd" "$trimmed" || continue
-        fi
-        seen_cmds[$cmd]=1
-        oth_s+=("hist"); oth_c+=("$cmd"); oth_r+=("Shell history")
-        (( ${#oth_c} >= 50 )) && break
       done
     done
 
@@ -347,7 +354,8 @@ function _cue_render_dropdown() {
     hl+=("${#BUFFER} ${offset} fg=242")
   fi
 
-  # Header bar with mode indicator
+  # Header bar with active project + mode indicator
+  local proj_lbl="${_CUE_ACTIVE_PROJECT:-${${PWD:A}:t}}"
   local stack_lbl="${_CUE_ACTIVE_STACK:-folder}"
   local model_lbl="local"
   if (( _CUE_AI_ENABLED )); then
@@ -365,7 +373,7 @@ function _cue_render_dropdown() {
   else
     pos_lbl=" [${total}]"
   fi
-  local hdr_text=" ✦ cue · ${mode_lbl} · ${stack_lbl} · ${model_lbl}${pos_lbl} "
+  local hdr_text=" ✦ cue · ${proj_lbl} · ${mode_lbl} · ${stack_lbl} · ${model_lbl}${pos_lbl} "
   if (( ${#hdr_text} > inner_w - 2 )); then
     hdr_text="${hdr_text[1,$(( inner_w - 3 ))]}… "
   fi

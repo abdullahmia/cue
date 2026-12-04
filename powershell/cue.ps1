@@ -1,6 +1,6 @@
 ﻿# powershell/cue.ps1 - Windows PowerShell & pwsh adapter for cue
 
-$script:CueVersion = "0.3.0"
+$script:CueVersion = "0.3.1"
 $script:CuePluginDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (-not $env:CUE_HOME) {
     $primaryCue = Join-Path $HOME ".cue"
@@ -80,6 +80,42 @@ Set-Alias -Name cue -Value Invoke-CueCli -Scope Global
 $script:CueLastDir = ""
 $script:CueLastHistId = -1
 $script:CueOriginalPrompt = $function:prompt
+$script:CueSessionCmds = [System.Collections.Generic.List[hashtable]]::new()
+
+function Resolve-CueProjectRoot {
+    param([string]$TargetDir)
+    $cur = $TargetDir
+    try { $cur = (Resolve-Path -LiteralPath $TargetDir).Path } catch {}
+    $homeReal = $HOME
+    try { $homeReal = (Resolve-Path -LiteralPath $HOME).Path } catch {}
+    $walk = $cur
+    while ($walk -and ($walk -ne $homeReal)) {
+        if (Test-Path (Join-Path $walk ".git")) {
+            return $walk
+        }
+        $parent = Split-Path -Parent $walk
+        if (-not $parent -or $parent -eq $walk) { break }
+        $walk = $parent
+    }
+    return $cur
+}
+
+function Add-CueSessionCommand {
+    param([string]$TargetDir, [string]$CmdText, [int]$ExitCode)
+    $clean = ($CmdText -replace "[\r\n\t]+", " ").Trim()
+    if (-not $clean -or ($clean -eq "cue") -or $clean.StartsWith("cue ")) { return }
+    if ($clean -match "(sk-or-v1-|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,})") { return }
+    $root = Resolve-CueProjectRoot -TargetDir $TargetDir
+    for ($i = $script:CueSessionCmds.Count - 1; $i -ge 0; $i--) {
+        if ($script:CueSessionCmds[$i].Root -eq $root -and $script:CueSessionCmds[$i].Cmd -eq $clean) {
+            $script:CueSessionCmds.RemoveAt($i)
+        }
+    }
+    $script:CueSessionCmds.Insert(0, @{ Root = $root; Cmd = $clean; ExitCode = $ExitCode })
+    if ($script:CueSessionCmds.Count -gt 150) {
+        $script:CueSessionCmds.RemoveAt($script:CueSessionCmds.Count - 1)
+    }
+}
 
 function Start-CueBackgroundAnalyze {
     param([string]$TargetDir)
@@ -100,15 +136,34 @@ function Show-CueDropdown {
     $line = ""
     $cursor = 0
     [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+    $curDir = (Get-Location).Path
+    $curRoot = Resolve-CueProjectRoot -TargetDir $curDir
+    $projName = Split-Path -Leaf $curRoot
 
-    $jsonOut = Invoke-CueCli suggest --dir "$PWD" --input "$line" --limit 10 --json 2>$null | Out-String
-    if (-not $jsonOut) { return }
-    try {
-        $parsed = $jsonOut | ConvertFrom-Json
-    } catch {
-        return
+    $items = @()
+    $seen = @{}
+    $jsonOut = Invoke-CueCli suggest --dir "$curDir" --input "$line" --limit 10 --json 2>$null | Out-String
+    if ($jsonOut) {
+        try {
+            $parsed = $jsonOut | ConvertFrom-Json
+            foreach ($it in @($parsed.suggestions)) {
+                if ($it.cmd -and -not $seen.ContainsKey($it.cmd)) {
+                    $seen[$it.cmd] = $true
+                    $items += $it
+                }
+            }
+        } catch {}
     }
-    $items = @($parsed.suggestions)
+
+    foreach ($sc in $script:CueSessionCmds) {
+        if ($sc.Root -eq $curRoot -and $sc.Cmd -and -not $seen.ContainsKey($sc.Cmd)) {
+            if (-not $line -or $sc.Cmd.ToLower().Contains($line.Trim().ToLower())) {
+                $seen[$sc.Cmd] = $true
+                $rsn = if ($sc.ExitCode -eq 0) { "✓ just now (session)" } else { "✗$($sc.ExitCode) just now (session)" }
+                $items = @([pscustomobject]@{ cmd = $sc.Cmd; source = "proj"; reason = $rsn }) + $items
+            }
+        }
+    }
     if ($items.Count -eq 0) { return }
 
     $idx = 0
@@ -118,7 +173,7 @@ function Show-CueDropdown {
     $draw = {
         param($selectedIdx)
         Write-Host ""
-        Write-Host "╭─ cue · ↑/↓ select · Enter fill · Esc cancel ───────────────────────╮" -ForegroundColor DarkGray
+        Write-Host "╭─ ✦ cue · $projName · ↑/↓ select · Enter fill · Esc cancel ─────────╮" -ForegroundColor DarkGray
         for ($i = 0; $i -lt $items.Count; $i++) {
             $it = $items[$i]
             $ptr = if ($i -eq $selectedIdx) { "❯" } else { " " }
@@ -186,6 +241,7 @@ function global:prompt {
         $cmdLine = $hist.CommandLine.Trim()
         if ($cmdLine -and (-not $cmdLine.StartsWith("cue"))) {
             $code = if ($lastSuccess -and ($lastExit -eq 0 -or $null -eq $lastExit)) { 0 } elseif ($lastExit) { [int]$lastExit } else { 1 }
+            Add-CueSessionCommand -TargetDir $curDir -CmdText $cmdLine -ExitCode $code
             Invoke-CueCli record --dir "$curDir" --exit-code $code --no-ai -- "$cmdLine" | Out-Null
             if ($code -ne 0) {
                 Invoke-CueCli fix --dir "$curDir" --exit-code $code --no-ai "$cmdLine"

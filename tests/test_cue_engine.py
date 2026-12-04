@@ -1141,6 +1141,33 @@ class TestProductivitySafetyLiveFixAndJump(unittest.TestCase):
                 self.assertEqual(rc_unpin, 0)
                 self.assertEqual(cm.list_pinned(proj_a), [])
 
+    def test_project_recents_and_tsv_caches_stay_strictly_isolated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cue_home = Path(tmp) / ".cue"
+            lolerflow = Path(tmp) / "lolerflow"
+            sonalipay = Path(tmp) / "SonaliPay"
+            lolerflow.mkdir()
+            sonalipay.mkdir()
+            (lolerflow / "package.json").write_text('{"name":"lolerflow","scripts":{"dev":"next dev"}}', encoding="utf-8")
+            (sonalipay / "composer.json").write_text('{"name":"acme/sonalipay","scripts":{"test":"phpunit"}}', encoding="utf-8")
+
+            cm = ContextManager(home=cue_home)
+            cm.record_command(lolerflow, "pnpm lolerflow-dev", exit_code=0, project_only=True)
+            cm.record_command(sonalipay, "php artisan sonalipay:sync", exit_code=0, project_only=True)
+            cm.pin_command(lolerflow, "pnpm lolerflow-pin")
+
+            ctx_loler = cm.load_project(lolerflow)
+            ctx_sonali = cm.load_project(sonalipay)
+            tsv_loler = write_zsh_suggestion_cache(ctx_loler, home=cue_home, ai_enabled=False).read_text("utf-8")
+            tsv_sonali = write_zsh_suggestion_cache(ctx_sonali, home=cue_home, ai_enabled=False).read_text("utf-8")
+
+            self.assertIn("pnpm lolerflow-dev", tsv_loler)
+            self.assertIn("pnpm lolerflow-pin", tsv_loler)
+            self.assertNotIn("sonalipay", tsv_loler.lower())
+
+            self.assertIn("php artisan sonalipay:sync", tsv_sonali)
+            self.assertNotIn("lolerflow", tsv_sonali.lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

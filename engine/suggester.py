@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -232,7 +234,8 @@ def write_zsh_suggestion_cache(
         reason = item["reason"].replace("\t", " ")
         lines.append(f"{src}\t{cmd}\t{reason}")
 
-    tmp = cache_file.with_suffix(".tsv.tmp")
+    pid_tok = f"{os.getpid()}.{threading.get_ident()}"
+    tmp = cache_file.with_name(f"{cache_file.stem}.{pid_tok}.tsv.tmp")
     tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     tmp.replace(cache_file)
 
@@ -250,7 +253,7 @@ def write_zsh_suggestion_cache(
             except OSError:
                 pass
         existing_lines.append(f"{proj_path}\t{pid}\t{stacks}")
-        map_tmp = dir_map.with_suffix(".tsv.tmp")
+        map_tmp = dir_map.with_name(f"{dir_map.name}.{pid_tok}.tmp")
         map_tmp.write_text("\n".join(existing_lines[-100:]) + "\n", encoding="utf-8")
         map_tmp.replace(dir_map)
 

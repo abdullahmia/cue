@@ -1,5 +1,7 @@
 # cue Zsh lifecycle hooks (chpwd, preexec, precmd) and non-blocking async worker
 
+zmodload zsh/system 2>/dev/null
+
 typeset -g _CUE_PLUGIN_DIR="${CUE_PLUGIN_DIR}"
 typeset -g _CUE_HOME="${CUE_HOME:-$HOME/.cue}"
 typeset -g _CUE_NOTIFY_FD=""
@@ -21,6 +23,12 @@ typeset -g _CUE_RETRY_CMD=""
 typeset -ga _CUE_PROJ_SRCS
 typeset -ga _CUE_PROJ_CMDS
 typeset -ga _CUE_PROJ_REASONS
+typeset -ga _CUE_SESS_ROOTS
+typeset -ga _CUE_SESS_CMDS
+typeset -ga _CUE_SESS_REASONS
+typeset -g _CUE_ACTIVE_ROOT=""
+typeset -g _CUE_ACTIVE_PROJECT=""
+typeset -g _CUE_LOADED_DIR=""
 typeset -g _CUE_ACTIVE_STACK=""
 typeset -g _CUE_ACTIVE_MODEL=""
 typeset -g _CUE_CURRENT_PID=""
@@ -50,21 +58,79 @@ function _cue_cleanup_notify_pipe() {
 }
 
 function _cue_resolve_git_root() {
-  local dir="$1"
+  local raw="$1"
+  local dir="${raw:A}"
+  [[ -z "$dir" ]] && dir="$raw"
+  local home_real="${HOME:A}"
+  [[ -z "$home_real" ]] && home_real="$HOME"
   local cur="$dir"
-  while [[ "$cur" != "/" && "$cur" != "$HOME" ]]; do
+  while [[ -n "$cur" && "$cur" != "/" && "$cur" != "$home_real" ]]; do
     if [[ -e "$cur/.git" ]]; then
       print -r -- "$cur"
       return 0
     fi
-    cur="${cur:h}"
+    local parent="${cur:h}"
+    [[ "$parent" == "$cur" ]] && break
+    cur="$parent"
   done
   print -r -- "$dir"
 }
 
+function _cue_is_sensitive_cmd() {
+  local c="$1"
+  local lc="${(L)c}"
+  [[ "$c" =~ 'sk-or-v1-[A-Za-z0-9_-]+' ]] && return 0
+  [[ "$c" =~ 'sk-[A-Za-z0-9_-]{20,}' ]] && return 0
+  [[ "$c" =~ 'AIza[A-Za-z0-9_-]{20,}' ]] && return 0
+  [[ "$c" =~ 'gsk_[A-Za-z0-9_-]{20,}' ]] && return 0
+  [[ "$c" =~ 'ghp_[A-Za-z0-9]{20,}' ]] && return 0
+  [[ "$lc" =~ 'bearer[[:space:]]+[a-z0-9._-]{16,}' ]] && return 0
+  [[ "$lc" =~ '\b(api[_-]?key|secret|token|password|passwd|auth)[[:space:]]*=' ]] && return 0
+  return 1
+}
+
+function _cue_session_record_cmd() {
+  local cmd_dir="$1"
+  local raw_cmd="$2"
+  local exit_code="${3:-0}"
+  local cmd="${raw_cmd//$'\n'/ }"
+  cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+  cmd="${cmd%"${cmd##*[![:space:]]}"}"
+  [[ -z "$cmd" || ${#cmd} -gt 1000 ]] && return 0
+  [[ "$cmd" == "cue" || "$cmd" == cue\ * ]] && return 0
+  _cue_is_sensitive_cmd "$cmd" && return 0
+
+  local root="$(_cue_resolve_git_root "$cmd_dir")"
+  local reason="✓ just now (session)"
+  (( exit_code != 0 )) && reason="✗${exit_code} just now (session)"
+
+  local -a next_r next_c next_rsn
+  next_r=("$root")
+  next_c=("$cmd")
+  next_rsn=("$reason")
+
+  local -i i n=${#_CUE_SESS_CMDS}
+  for (( i=1; i<=n; i++ )); do
+    if [[ "${_CUE_SESS_ROOTS[$i]}" == "$root" && "${_CUE_SESS_CMDS[$i]}" == "$cmd" ]]; then
+      continue
+    fi
+    next_r+=("${_CUE_SESS_ROOTS[$i]}")
+    next_c+=("${_CUE_SESS_CMDS[$i]}")
+    next_rsn+=("${_CUE_SESS_REASONS[$i]}")
+    (( ${#next_c} >= 200 )) && break
+  done
+
+  _CUE_SESS_ROOTS=("${next_r[@]}")
+  _CUE_SESS_CMDS=("${next_c[@]}")
+  _CUE_SESS_REASONS=("${next_rsn[@]}")
+}
+
 function _cue_load_dir_cache() {
   local dir="${1:-$PWD}"
+  local abs_dir="${dir:A}"
+  [[ -z "$abs_dir" ]] && abs_dir="$dir"
   local root="$(_cue_resolve_git_root "$dir")"
+  local prev_root="$_CUE_ACTIVE_ROOT"
   local cache_dir="${CUE_HOME:-$HOME/.cue}/cache"
   local projects_dir="${CUE_HOME:-$HOME/.cue}/projects"
   local state_file="${CUE_HOME:-$HOME/.cue}/state.json"
@@ -74,18 +140,42 @@ function _cue_load_dir_cache() {
   _CUE_PROJ_REASONS=()
   _CUE_ACTIVE_STACK=""
   _CUE_CURRENT_PID=""
+  _CUE_ACTIVE_ROOT="$root"
+  _CUE_LOADED_DIR="$dir"
+  if [[ "$root" == "/" ]]; then
+    _CUE_ACTIVE_PROJECT="/"
+  else
+    _CUE_ACTIVE_PROJECT="${root:t}"
+  fi
 
-  # 1. Look up existing project context in ~/.cue via dir_map.tsv
-  local pid=""
+  if [[ -n "$prev_root" && "$prev_root" != "$root" ]]; then
+    _CUE_MENU_OPEN=0
+    _CUE_MENU_INDEX=-1
+    _CUE_MENU_SCROLL=0
+    _CUE_GHOST_CMD=""
+    _CUE_GHOST_HINT=""
+    _CUE_SAFETY_ARMED_CMD=""
+    _CUE_SLOT_ACTIVE=0
+  fi
+
+  # 1. Look up existing project context in ~/.cue via dir_map.tsv (exact root match first)
+  local pid="" fallback_pid="" fallback_stack=""
   local dir_map="$cache_dir/dir_map.tsv"
   if [[ -f "$dir_map" ]]; then
     while IFS=$'\t' read -r mpath mpid mstack; do
-      if [[ "$mpath" == "$root" || "$mpath" == "$dir" ]]; then
+      if [[ "$mpath" == "$root" ]]; then
         pid="$mpid"
         _CUE_ACTIVE_STACK="$mstack"
         break
+      elif [[ -z "$fallback_pid" && ( "$mpath" == "$abs_dir" || "$mpath" == "$dir" ) ]]; then
+        fallback_pid="$mpid"
+        fallback_stack="$mstack"
       fi
     done < "$dir_map"
+    if [[ -z "$pid" && -n "$fallback_pid" ]]; then
+      pid="$fallback_pid"
+      _CUE_ACTIVE_STACK="$fallback_stack"
+    fi
   fi
 
   # 2. Fallback: check ~/.cue/projects/index.json if dir_map.tsv didn't have it yet
@@ -97,17 +187,18 @@ function _cue_load_dir_cache() {
 import json, sys
 from pathlib import Path
 idx_path = Path(sys.argv[1])
-root, cur = sys.argv[2], sys.argv[3]
+root, abs_cur, cur = sys.argv[2], sys.argv[3], sys.argv[4]
 try:
     data = json.loads(idx_path.read_text("utf-8"))
 except Exception:
     sys.exit(0)
-for pid, info in data.items():
-    if info.get("project_path") in (root, cur):
-        stacks = ", ".join(info.get("stacks", [])[:3])
-        print(f"{pid}\t{stacks}")
-        break
-' "$projects_dir/index.json" "$root" "$dir" 2>/dev/null)"
+for target in (root, abs_cur, cur):
+    for pid, info in data.items():
+        if info.get("project_path") == target:
+            stacks = ", ".join(info.get("stacks", [])[:3])
+            print(f"{pid}\t{stacks}")
+            sys.exit(0)
+' "$projects_dir/index.json" "$root" "$abs_dir" "$dir" 2>/dev/null)"
       if [[ -n "$found_line" ]]; then
         pid="${found_line%%$'\t'*}"
         _CUE_ACTIVE_STACK="${found_line#*$'\t'}"
@@ -184,7 +275,7 @@ function _cue_update_dir_map() {
   fi
   [[ -z "$pid" ]] && return 0
 
-  local tmp="$dir_map.tmp.$$"
+  local tmp="$dir_map.tmp.${sysparams[pid]:-$$}.${RANDOM}"
   if [[ -f "$dir_map" ]]; then
     grep -v -F -- "${root}"$'\t' "$dir_map" > "$tmp" 2>/dev/null || true
   fi
@@ -273,6 +364,11 @@ function _cue_precmd_hook() {
   local last_exit=$?
   _cue_ensure_notify_pipe
 
+  # Ensure session cache matches current directory even if a wrapper changed $PWD without triggering chpwd
+  if [[ "$PWD" != "$_CUE_LOADED_DIR" ]]; then
+    _cue_chpwd_hook
+  fi
+
   # Guard against plugins loaded later (e.g., zsh-autosuggestions, bindkey -e, compinit, fzf) overriding cue widgets/keys
   if (( $+functions[_zsh_autosuggest_disable] )); then
     _zsh_autosuggest_disable 2>/dev/null
@@ -287,6 +383,7 @@ function _cue_precmd_hook() {
     local cmd_dir="${_CUE_CMD_DIR:-$PWD}"
     _CUE_LAST_CMD=""
     _CUE_CMD_DIR=""
+    _cue_session_record_cmd "$cmd_dir" "$cmd_to_save" "$last_exit"
     local pybin="$(_cue_python)"
     local plugin_dir="$CUE_PLUGIN_DIR"
 
@@ -328,8 +425,10 @@ function _cue_precmd_hook() {
       _CUE_PENDING_RETRY_CMD=""
 
       if [[ -n "$pybin" ]]; then
+        local fifo="$_CUE_FIFO"
         (
           PYTHONPATH="${plugin_dir}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli record --dir "$cmd_dir" --exit-code "$last_exit" --no-ai -- "$cmd_to_save" >/dev/null 2>&1
+          [[ -p "$fifo" ]] && print -r -- "record:$cmd_dir" > "$fifo" 2>/dev/null
         ) &!
       fi
     fi

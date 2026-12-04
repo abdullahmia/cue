@@ -179,6 +179,56 @@ zsh -c '
   local risk_out
   risk_out="$(_cue_risk_reason "$BUFFER")"
   [[ -n "$risk_out" ]] || { echo "Expected risk classification for force push"; exit 1; }
+
+  # Verify per-session / per-project isolation between lolerflow and SonaliPay (no global history leakage)
+  local iso_base="$(mktemp -d)"
+  local p_loler="$iso_base/lolerflow"
+  local p_sonali="$iso_base/SonaliPay"
+  mkdir -p "$p_loler/.git" "$p_sonali/.git"
+  printf '\''{"name":"lolerflow","scripts":{"dev":"next dev"}}\n'\'' > "$p_loler/package.json"
+  printf '\''{"name":"sonalipay","scripts":{"pay":"php artisan serve"}}\n'\'' > "$p_sonali/package.json"
+
+  # Seed a command in Zsh global $history that must NEVER leak into either project
+  print -s "secret_other_project_cmd --sonali"
+
+  _cue_session_record_cmd "$p_loler" "pnpm lolerflow:start" 0
+  _cue_session_record_cmd "$p_sonali" "composer sonalipay:migrate" 0
+
+  # Switch to lolerflow via chpwd
+  builtin cd "$p_loler"
+  _cue_load_dir_cache "$p_loler"
+  _CUE_LAST_ERR_CODE=0
+  _CUE_MODE="smart"
+  BUFFER=""
+  CURSOR=0
+  _CUE_MENU_OPEN=1
+  _CUE_MENU_INDEX=0
+  _cue_refresh_suggestions
+  [[ " ${_CUE_ITEMS_CMD[*]} " == *"pnpm lolerflow:start"* ]] || { echo "Expected lolerflow session command in smart mode, got: ${_CUE_ITEMS_CMD[*]}"; exit 1; }
+  [[ " ${_CUE_ITEMS_CMD[*]} " != *"composer sonalipay:migrate"* ]] || { echo "SonaliPay command leaked into lolerflow smart mode"; exit 1; }
+  [[ " ${_CUE_ITEMS_CMD[*]} " != *"secret_other_project_cmd"* ]] || { echo "Global zsh history leaked into lolerflow smart mode"; exit 1; }
+  _cue_render_dropdown
+  [[ "$POSTDISPLAY" == *"lolerflow"* ]] || { echo "Expected active project name lolerflow in dropdown header"; exit 1; }
+
+  _CUE_MODE="history"
+  _cue_refresh_suggestions
+  [[ " ${_CUE_ITEMS_CMD[*]} " == *"pnpm lolerflow:start"* ]] || { echo "Expected lolerflow command in history mode"; exit 1; }
+  [[ " ${_CUE_ITEMS_CMD[*]} " != *"composer sonalipay:migrate"* ]] || { echo "SonaliPay command leaked into lolerflow history mode"; exit 1; }
+  [[ " ${_CUE_ITEMS_CMD[*]} " != *"secret_other_project_cmd"* ]] || { echo "Global zsh history leaked into lolerflow history mode"; exit 1; }
+
+  # Switch to SonaliPay and verify lolerflow items vanish and SonaliPay items show
+  builtin cd "$p_sonali"
+  _cue_load_dir_cache "$p_sonali"
+  _CUE_MENU_OPEN=1
+  _CUE_MENU_INDEX=0
+  _CUE_MODE="smart"
+  _cue_refresh_suggestions
+  [[ " ${_CUE_ITEMS_CMD[*]} " == *"composer sonalipay:migrate"* ]] || { echo "Expected SonaliPay command in smart mode"; exit 1; }
+  [[ " ${_CUE_ITEMS_CMD[*]} " != *"pnpm lolerflow:start"* ]] || { echo "lolerflow command leaked into SonaliPay"; exit 1; }
+  _cue_render_dropdown
+  [[ "$POSTDISPLAY" == *"SonaliPay"* ]] || { echo "Expected active project name SonaliPay in dropdown header, got: $POSTDISPLAY"; exit 1; }
+
+  rm -rf "$iso_base"
 '
 
 # Verify both `cue ask` and `cue prompt` work cleanly (even with unquoted '?' via alias cue='noglob cue')
