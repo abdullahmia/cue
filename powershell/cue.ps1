@@ -1,6 +1,6 @@
 ﻿# powershell/cue.ps1 - Windows PowerShell & pwsh adapter for cue
 
-$script:CueVersion = "0.3.1"
+$script:CueVersion = "0.3.2"
 $script:CuePluginDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (-not $env:CUE_HOME) {
     $primaryCue = Join-Path $HOME ".cue"
@@ -224,6 +224,50 @@ if ((-not (Test-Path $cueCfg)) -and (Test-Path $legacyCfg)) {
 if (($env:CUE_NO_ONBOARD -ne "1") -and (-not (Test-Path $cueCfg))) {
     Invoke-CueCli onboard
 }
+
+function Invoke-CueStartupUpdateCheck {
+    if ($env:CUE_NO_UPDATE_CHECK -eq "1") { return }
+    $cfgFile = Join-Path $env:CUE_HOME "config.json"
+    if (Test-Path $cfgFile) {
+        try {
+            $cfgObj = Get-Content -Path $cfgFile -Raw | ConvertFrom-Json
+            if ($cfgObj.auto_update_check -eq $false) { return }
+        } catch {}
+    }
+    $py = Get-CuePython
+    if (-not $py) { return }
+    $upFile = Join-Path (Join-Path $env:CUE_HOME "cache") "update_check.json"
+    if (-not (Test-Path $upFile)) {
+        $argStr = if ($py -eq "py") { "-3 -m engine.cli update --check --background" } else { "-m engine.cli update --check --background" }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $py
+        $psi.Arguments = $argStr
+        $psi.CreateNoWindow = $true
+        $psi.UseShellExecute = $false
+        $psi.EnvironmentVariables["PYTHONPATH"] = $script:CuePluginDir
+        $psi.EnvironmentVariables["CUE_HOME"] = $env:CUE_HOME
+        try { [System.Diagnostics.Process]::Start($psi) | Out-Null } catch {}
+        return
+    }
+    try {
+        $prevPy = $env:PYTHONPATH
+        $env:PYTHONPATH = if ($prevPy) { "$script:CuePluginDir$([IO.Path]::PathSeparator)$prevPy" } else { $script:CuePluginDir }
+        $jsonOut = (if ($py -eq "py") { & py -3 -m engine.cli update --check --json 2>$null } else { & $py -m engine.cli update --check --json 2>$null }) | Out-String
+        $env:PYTHONPATH = $prevPy
+        $st = $jsonOut | ConvertFrom-Json
+        if ($st.should_prompt) {
+            $ans = Read-Host "★ cue: Update available (v$($st.current_version) -> v$($st.latest_version)). Do you want to update now (y/N)"
+            Invoke-CueCli update --mark-prompted $st.latest_version | Out-Null
+            if ($ans -match "^(?i)y(es)?$") {
+                Invoke-CueCli update --yes --force
+            } else {
+                Write-Host "  Skipped. Run ``cue update`` anytime." -ForegroundColor DarkGray
+            }
+        }
+    } catch {}
+}
+
+Invoke-CueStartupUpdateCheck
 
 function global:prompt {
     $lastSuccess = $?

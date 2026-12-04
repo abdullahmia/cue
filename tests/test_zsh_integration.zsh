@@ -291,5 +291,55 @@ clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.decode("utf-8", errors="replac
 assert "FUNCNEST" not in clean and "maximum nested" not in clean, f"Tab recursion detected: {clean}"
 assert "apps/" in clean, f"Expected native Tab completion 'apps/', got: {clean[-500:]}"
 PY
+python3 - "$PLUGIN_DIR" "$TMP_HOME" <<'PY'
+import json, os, pty, re, select, subprocess, time, sys
+from pathlib import Path
+
+plugin_dir, tmp_home = sys.argv[1], sys.argv[2]
+up_home = Path(tmp_home) / "up_cue_pty"
+(up_home / "cache").mkdir(parents=True)
+(up_home / "config.json").write_text(json.dumps({"auto_update_check": True, "onboarded": True}), encoding="utf-8")
+(up_home / "cache" / "update_check.json").write_text(
+    json.dumps({"latest_version": "99.0.0", "last_checked_at": int(time.time())}),
+    encoding="utf-8",
+)
+
+def open_and_check(send_n=False):
+    master, slave = pty.openpty()
+    env = dict(os.environ, CUE_HOME=str(up_home), CUE_NO_ONBOARD="1", TERM="xterm-256color")
+    env.pop("CUE_NO_UPDATE_CHECK", None)
+    proc = subprocess.Popen(["zsh", "-f", "-i"], stdin=slave, stdout=slave, stderr=slave, env=env)
+    os.close(slave)
+    out = b""
+    def read_some(wait=0.5):
+        nonlocal out
+        end = time.time() + wait
+        while time.time() < end:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if r:
+                try:
+                    out += os.read(master, 8192)
+                except OSError:
+                    break
+    try:
+        read_some(0.3)
+        os.write(master, f"source {plugin_dir}/cue.plugin.zsh\r".encode())
+        read_some(0.7)
+        if send_n:
+            os.write(master, b"n\r")
+            read_some(0.5)
+        os.write(master, b"exit\r")
+        read_some(0.4)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=2)
+        os.close(master)
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.decode("utf-8", errors="replace"))
+
+first_out = open_and_check(send_n=True)
+assert "Update available" in first_out and "Do you want to update now (y/N):" in first_out, first_out
+second_out = open_and_check(send_n=False)
+assert "Do you want to update now (y/N):" not in second_out, f"Should not nag twice within cooldown: {second_out}"
+PY
 
 echo "Zsh integration checks passed!"

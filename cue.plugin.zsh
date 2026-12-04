@@ -6,7 +6,7 @@ if [[ -z "$ZSH_VERSION" ]]; then
 fi
 
 # Resolve plugin root directory reliably
-export CUE_VERSION="0.3.1"
+export CUE_VERSION="0.3.2"
 export CUE_PLUGIN_DIR="${0:A:h}"
 
 # Resolve ~/.cue (or ~/.cuee if an unrelated ~/.cue already existed beforehand)
@@ -50,6 +50,7 @@ add-zsh-hook zshexit _cue_cleanup_notify_pipe
 # Interactive shell initialization
 if [[ -o interactive ]]; then
   _cue_maybe_onboard
+  _cue_maybe_check_update
   _cue_register_widgets_and_keys
   _cue_load_dir_cache "$PWD"
   _cue_spawn_analyze "$PWD"

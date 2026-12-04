@@ -1168,6 +1168,64 @@ class TestProductivitySafetyLiveFixAndJump(unittest.TestCase):
             self.assertIn("php artisan sonalipay:sync", tsv_sonali)
             self.assertNotIn("lolerflow", tsv_sonali.lower())
 
+    def test_updater_version_check_cache_cooldown_and_cli(self) -> None:
+        from engine import __version__
+        from engine.updater import (
+            check_for_update,
+            detect_install_method,
+            get_cached_update_status,
+            is_newer_version,
+            mark_update_prompted,
+            parse_version,
+        )
+
+        self.assertGreater(parse_version("v0.4.0"), parse_version("0.3.1"))
+        self.assertTrue(is_newer_version("v99.0.0", __version__))
+        self.assertFalse(is_newer_version(__version__, __version__))
+
+        method, _ = detect_install_method(Path("/opt/homebrew/Cellar/cue-zsh/0.3.1/share/cue-zsh"))
+        self.assertEqual(method, "homebrew")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cue_home = Path(tmp) / ".cue"
+            with mock.patch(
+                "engine.updater.fetch_latest_release",
+                return_value={
+                    "latest_version": "99.0.0",
+                    "tag_name": "v99.0.0",
+                    "html_url": "https://github.com/abdullahmia/cue/releases/tag/v99.0.0",
+                    "error": "",
+                },
+            ) as mock_fetch:
+                st = check_for_update(home=cue_home, force=True)
+                self.assertTrue(st["update_available"])
+                self.assertTrue(st["should_prompt"])
+                self.assertEqual(st["latest_version"], "99.0.0")
+                self.assertEqual(mock_fetch.call_count, 1)
+
+                # Subsequent cached check within TTL does not refetch
+                st2 = check_for_update(home=cue_home, force=False)
+                self.assertTrue(st2["from_cache"])
+                self.assertEqual(mock_fetch.call_count, 1)
+
+            # Prompt cooldown suppresses duplicate prompt after user declines
+            mark_update_prompted("99.0.0", home=cue_home)
+            st3 = get_cached_update_status(home=cue_home)
+            self.assertTrue(st3["update_available"])
+            self.assertFalse(st3["should_prompt"])
+
+            with mock.patch.dict(os.environ, {"CUE_HOME": str(cue_home)}):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc_chk = cli_main(["update", "--check", "--json"])
+                self.assertEqual(rc_chk, 0)
+                parsed = json.loads(buf.getvalue())
+                self.assertTrue(parsed["update_available"])
+
+                rc_cfg = cli_main(["settings", "--update-check", "off"])
+                self.assertEqual(rc_cfg, 0)
+                self.assertFalse(load_config(home=cue_home)["auto_update_check"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

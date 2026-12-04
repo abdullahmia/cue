@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ from .error_fixer import diagnose_command_failure
 from .openrouter_client import AIClient, AllModelsExhaustedError, AuthError, OpenRouterClient, is_free_model
 from .project_analyzer import analyze_project, compute_fingerprint, is_project_directory
 from .suggester import build_ranked_suggestions, classify_command_risk, write_zsh_suggestion_cache
+from .updater import check_for_update, get_cached_update_status, mark_update_prompted, perform_update
 from .tui import (
     Theme,
     format_age,
@@ -1699,11 +1701,24 @@ def cmd_settings(args: argparse.Namespace) -> int:
         print(f"  {theme.green('✓')} Prompt Mode: {lbl}")
         return 0
 
+    if getattr(args, "update_check", ""):
+        cfg = load_config()
+        val = args.update_check.strip().lower()
+        enabled = val in ("on", "true", "1", "enable", "enabled", "yes")
+        cfg["auto_update_check"] = enabled
+        save_config(cfg)
+        lbl = theme.green("Enabled") if enabled else theme.yellow("Disabled")
+        print(f"  {theme.green('✓')} Startup Update Check: {lbl}")
+        return 0
+
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print_banner(theme, "Settings (interactive TTY required)")
         return 0
 
     uninstalled = [False]
+    cached_up0 = get_cached_update_status()
+    if cached_up0.get("stale") and load_config().get("auto_update_check", True):
+        threading.Thread(target=check_for_update, kwargs={"force": True, "timeout": 2.5}, daemon=True).start()
 
     def _build_items() -> list[dict[str, str]]:
         cfg = load_config()
@@ -1727,6 +1742,18 @@ def cmd_settings(args: argparse.Namespace) -> int:
             ai_hint = f"{meta['short_name']} · Toggle AI & keys"
             ai_tone = "yellow"
 
+        up_st = get_cached_update_status()
+        if up_st.get("update_available"):
+            up_label = "Update Now"
+            up_val = f"★ v{up_st['latest_version']} available"
+            up_hint = f"Current v{__version__} · Press Enter to install"
+            up_tone = "yellow"
+        else:
+            up_label = "Update Now"
+            up_val = f"v{__version__}"
+            up_hint = "Check for new cue releases"
+            up_tone = "green"
+
         return [
             {
                 "id": "ai",
@@ -1741,6 +1768,13 @@ def cmd_settings(args: argparse.Namespace) -> int:
                 "value": "● Enabled" if cfg.get("safety_guard", True) else "○ Disabled",
                 "hint": "Confirm destructive commands before run",
                 "tone": "green" if cfg.get("safety_guard", True) else "yellow",
+            },
+            {
+                "id": "update",
+                "label": up_label,
+                "value": up_val,
+                "hint": up_hint,
+                "tone": up_tone,
             },
             {
                 "id": "projects",
@@ -1780,6 +1814,25 @@ def cmd_settings(args: argparse.Namespace) -> int:
             save_config(cfg)
             request_daemon("/reload-config", {}, timeout=1.5)
             return f"Prompt Mode {'Enabled' if cfg['prompt_mode'] else 'Disabled'}"
+        if action == "update":
+            up_st = check_for_update(force=True, timeout=3.5)
+            if up_st.get("error") and not up_st.get("update_available"):
+                return f"Update check failed ({up_st['error'][:40]})"
+            if not up_st.get("update_available"):
+                return f"Already up to date (v{__version__})"
+            lat = up_st["latest_version"]
+            if not tui_confirm_card(
+                theme,
+                "Update Available",
+                f"Update cue v{__version__} -> v{lat}?",
+                confirm_label="Update Now",
+                cancel_label="Later",
+            ):
+                return "Update postponed"
+            res = perform_update(yes=True)
+            if res.get("ok"):
+                return f"Updated to v{res['new_version']} (reload shell: source ~/.zshrc)"
+            return str(res.get("message", "Update failed"))[:56]
         if action == "projects":
             return _settings_manage_projects(theme, cfg)
         if action == "cleanup":
@@ -2002,6 +2055,67 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    """Check for new cue releases and update the installed plugin cleanly."""
+    theme = Theme()
+    if getattr(args, "mark_prompted", ""):
+        mark_update_prompted(args.mark_prompted)
+        return 0
+
+    if getattr(args, "background", False):
+        cfg = load_config()
+        if cfg.get("auto_update_check", True):
+            check_for_update(force=True, timeout=2.5)
+        return 0
+
+    if getattr(args, "check", False):
+        st = check_for_update(force=bool(getattr(args, "force", False)), timeout=3.0)
+        if getattr(args, "json", False):
+            print(json.dumps(st, ensure_ascii=False))
+            return 0
+        if st.get("update_available"):
+            print(f"  {theme.yellow('★')} Update available: v{st['current_version']} -> {theme.green('v' + st['latest_version'])}")
+            print(theme.dim("  Run `cue update` or open `cue settings` -> Update Now."))
+        elif st.get("error"):
+            print(f"  {theme.yellow('⚠')} Could not check updates: {st['error']}")
+            return 1
+        else:
+            print(f"  {theme.green('✓')} cue is up to date (v{st['current_version']}).")
+        return 0
+
+    st = check_for_update(force=True, timeout=3.0)
+    if not st.get("update_available") and not getattr(args, "force", False):
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": True, "updated": False, **st}, ensure_ascii=False))
+        elif st.get("error"):
+            print(f"  {theme.yellow('⚠')} Could not verify latest release: {st['error']}")
+            return 1
+        else:
+            print(f"  {theme.green('✓')} Already up to date (v{__version__}).")
+        return 0
+
+    lat = st.get("latest_version") or __version__
+    if not getattr(args, "yes", False) and not getattr(args, "json", False) and sys.stdin.isatty():
+        if not prompt_yes_no(theme, f"Update available (v{__version__} -> v{lat}). Update now?", default=True):
+            mark_update_prompted(lat)
+            print(theme.dim("  Skipped. Run `cue update` anytime."))
+            return 0
+
+    if not getattr(args, "json", False):
+        print(f"  {theme.cyan('◌')} Updating cue to v{lat}...")
+    res = perform_update(yes=bool(getattr(args, "yes", False)))
+    if getattr(args, "json", False):
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
+    if res.get("ok"):
+        print(f"  {theme.green('✓')} {res['message']}")
+        print(theme.dim("  Reload shell if needed: source ~/.zshrc"))
+        return 0
+    print(f"  {theme.red('✗')} {res.get('message', 'Update failed')}")
+    return 1
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     """Configure API keys or show settings."""
     cfg = load_config()
@@ -2119,7 +2233,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_settings.add_argument("--provider", default="", help="Set active AI provider (openrouter, openai, gemini, anthropic, groq, deepseek, ollama)")
     p_settings.add_argument("--safety", default="", help="Enable/disable destructive command safety guard (on|off)")
     p_settings.add_argument("--prompt-mode", default="", help="Enable/disable prompt mode (on|off)")
+    p_settings.add_argument("--update-check", default="", help="Enable/disable startup update check (on|off)")
     p_settings.set_defaults(func=cmd_settings)
+
+    p_update = sub.add_parser("update", aliases=["upgrade"], help="Check for updates and upgrade cue")
+    p_update.add_argument("--check", action="store_true", help="Check if a newer release is available without updating")
+    p_update.add_argument("--force", action="store_true", help="Bypass cache / force update")
+    p_update.add_argument("--yes", "-y", action="store_true", help="Update without confirmation prompt")
+    p_update.add_argument("--background", action="store_true", help="Quiet background cache refresh")
+    p_update.add_argument("--mark-prompted", default="", help=argparse.SUPPRESS)
+    p_update.add_argument("--json", action="store_true")
+    p_update.set_defaults(func=cmd_update)
 
     p_uninstall = sub.add_parser("uninstall", help="Uninstall cue plugin from shell profiles")
     p_uninstall.add_argument("--purge", action="store_true", help="Also delete ~/.cue / ~/.cuee data")

@@ -4,7 +4,7 @@ if [[ -z "${BASH_VERSION:-}" ]]; then
   return 0 2>/dev/null || exit 0
 fi
 
-export CUE_VERSION="0.3.1"
+export CUE_VERSION="0.3.2"
 export CUE_PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -z "${CUE_HOME:-}" ]]; then
   if [[ -d "$HOME/.cue" && ( -f "$HOME/.cue/.cue_home" || -f "$HOME/.cue/config.json" || ( -d "$HOME/.cue/projects" && -d "$HOME/.cue/cache" ) ) ]]; then
@@ -46,6 +46,17 @@ cue() {
     return $rc
   fi
   PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli "$@"
+  local rc=$?
+  if (( rc == 0 )) && [[ "${1:-}" == "update" || "${1:-}" == "upgrade" || "${1:-}" == "settings" ]]; then
+    local disk_ver=""
+    if [[ -f "$CUE_PLUGIN_DIR/engine/__init__.py" ]]; then
+      disk_ver="$(grep -Eo '__version__ *= *"[^"]+"' "$CUE_PLUGIN_DIR/engine/__init__.py" 2>/dev/null | head -n 1 | cut -d'"' -f2)"
+    fi
+    if [[ -n "$disk_ver" && "$disk_ver" != "${CUE_VERSION:-}" ]]; then
+      CUE_NO_ONBOARD=1 CUE_NO_UPDATE_CHECK=1 source "$CUE_PLUGIN_DIR/bash/cue.bash"
+    fi
+  fi
+  return $rc
 }
 
 _CUE_BASH_LAST_DIR=""
@@ -231,6 +242,53 @@ finally:
   fi
 }
 
+_cue_bash_maybe_check_update() {
+  [[ $- == *i* && -t 0 && -t 1 ]] || return 0
+  [[ "${CUE_NO_UPDATE_CHECK:-0}" == "1" ]] && return 0
+  local pybin
+  pybin="$(_cue_bash_python)"
+  [[ -z "$pybin" ]] && return 0
+
+  local cfg_file="$CUE_HOME/config.json"
+  if [[ -f "$cfg_file" ]] && grep -Eq '"auto_update_check"[[:space:]]*:[[:space:]]*false' "$cfg_file"; then
+    return 0
+  fi
+
+  local up_file="$CUE_HOME/cache/update_check.json"
+  if [[ ! -f "$up_file" ]]; then
+    (PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli update --check --background >/dev/null 2>&1) &
+    disown 2>/dev/null || true
+    return 0
+  fi
+
+  local status_line
+  status_line="$(PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -c '
+from engine.updater import get_cached_update_status
+st = get_cached_update_status()
+print(f"{int(st[\"stale\"])}|{int(st[\"should_prompt\"])}|{st[\"current_version\"]}|{st[\"latest_version\"]}")
+' 2>/dev/null)" || return 0
+
+  local stale prompt_flag cur_ver lat_ver
+  IFS='|' read -r stale prompt_flag cur_ver lat_ver <<< "$status_line"
+  if [[ "$stale" == "1" ]]; then
+    (PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli update --check --background >/dev/null 2>&1) &
+    disown 2>/dev/null || true
+  fi
+  if [[ "$prompt_flag" == "1" ]]; then
+    printf '\n★ cue: Update available (v%s -> v%s). Do you want to update now (y/N): ' "$cur_ver" "$lat_ver"
+    local reply=""
+    read -r reply
+    PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli update --mark-prompted "$lat_ver" >/dev/null 2>&1 || true
+    if [[ "$reply" == [yY] || "$reply" == [yY][eE][sS] ]]; then
+      if PYTHONPATH="${CUE_PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}" "$pybin" -m engine.cli update --yes --force; then
+        CUE_NO_ONBOARD=1 CUE_NO_UPDATE_CHECK=1 source "$CUE_PLUGIN_DIR/bash/cue.bash"
+      fi
+    else
+      printf '  Skipped. Run `cue update` anytime.\n'
+    fi
+  fi
+}
+
 if [[ $- == *i* ]]; then
   if [[ ! -f "$CUE_HOME/config.json" && -f "$HOME/.tawh/config.json" ]]; then
     cue status >/dev/null 2>&1 || true
@@ -238,6 +296,7 @@ if [[ $- == *i* ]]; then
   if [[ "${CUE_NO_ONBOARD:-0}" != "1" && ! -f "$CUE_HOME/config.json" ]]; then
     cue onboard
   fi
+  _cue_bash_maybe_check_update
   if [[ ";${PROMPT_COMMAND:-};" != *";_cue_bash_prompt_hook;"* ]]; then
     PROMPT_COMMAND="_cue_bash_prompt_hook${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
   fi

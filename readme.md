@@ -1,6 +1,6 @@
 # cue - Smart AI Zsh Autocomplete & Project History Dropdown
 
-> **Latest Release: [`v0.3.1`](https://github.com/abdullahmia/cue/releases/tag/v0.3.1)** · Per-Session Project Isolation, Tab-Stops, Safety Guard, Stderr Capture, Bookmarks & Project Jump
+> **Latest Release: [`v0.3.2`](https://github.com/abdullahmia/cue/releases/tag/v0.3.2)** · Built-in Auto-Updater (`cue update`), Per-Session Isolation, Tab-Stops, Safety Guard & Project Jump
 
 `cue` is a modern Zsh plugin that pairs **inline ghost-text suggestions** and an **interactive Up/Down arrow dropdown** with **automatic project analysis**, **project-scoped command history**, and **multi-provider AI** (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, and local Ollama).
 
@@ -172,8 +172,9 @@ source ~/.local/share/cue/bash/cue.bash
 
 ### Updating & Uninstalling
 
-- **Update (One-Line / Git):** re-run `curl -fsSL https://raw.githubusercontent.com/abdullahmia/cue/main/install.sh | bash` (updates `~/.local/share/cue`, refreshes `~/.zshrc`, and stops old daemon cleanly).
-- **Update (Homebrew):** `brew update && brew upgrade cue-zsh && cue daemon --stop`
+- **Built-in Updater (All Installs):** run `cue update` (or `cue update --check` to check first), or open **`cue settings` -> `Update Now`**. New interactive terminals also check silently in the background (12h cache) and prompt `Update available. Do you want to update now (y/N):` when a new release is out (disable with `cue settings --update-check off`).
+- **Update (One-Line / Git):** `cue update` auto-detects Homebrew or git clones, or re-run `curl -fsSL https://raw.githubusercontent.com/abdullahmia/cue/main/install.sh | bash`.
+- **Update (Homebrew):** `cue update` (runs `brew update && brew upgrade cue-zsh`), or manually `brew update && brew upgrade cue-zsh && cue daemon --stop`.
 - **Uninstall:** run `cue uninstall` (interactive prompt lets you keep or purge `~/.cue` data; removes `~/.zshrc` / `~/.bashrc` / Oh My Zsh hooks cleanly). For Homebrew installs, also run `brew uninstall cue-zsh`.
 
 ---
@@ -234,8 +235,9 @@ cue settings --provider ollama
 
 ```zsh
 cue status                         # AI provider, API keys, active model, & storage usage
-cue settings [--ai on|off] [--provider NAME] [--safety on|off]
-                                   # Interactive TUI: AI Suggestions, Safety Guard, Keys, Models, Projects
+cue update [--check] [--yes]       # Check for new releases & self-update (Homebrew, git, or script)
+cue settings [--ai on|off] [--provider NAME] [--safety on|off] [--update-check on|off]
+                                   # Interactive TUI: AI Suggestions, Safety Guard, Update Now, Projects
 cue ask "<prompt>"                 # Translate free-text prompt to runnable commands (alias: `cue prompt`)
 cue history [--limit N]            # Modern TUI table of recent commands in the current project
 cue onboard [--force]              # Run (or re-run) the interactive setup wizard
