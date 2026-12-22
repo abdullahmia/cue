@@ -1,6 +1,6 @@
 ﻿# powershell/cue.ps1 - Windows PowerShell & pwsh adapter for cue
 
-$script:CueVersion = "0.3.2"
+$script:CueVersion = "0.3.3"
 $script:CuePluginDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (-not $env:CUE_HOME) {
     $primaryCue = Join-Path $HOME ".cue"

@@ -240,7 +240,7 @@ glob_check="$(zsh -f -c '
 ' 2>&1)" || { echo "cue ask/prompt failed: $glob_check"; exit 1; }
 [[ "$glob_check" != *"no matches found"* ]] || { echo "Unexpected glob error: $glob_check"; exit 1; }
 
-# Verify native Tab path completion (`cd ap` + Tab -> `cd apps/`) after re-sourcing without FUNCNEST recursion
+# Verify native Tab path completion (`cd ap` + Tab -> `cd apps/`, compsys matcher-list & AUTO_CD) after re-sourcing without FUNCNEST recursion
 python3 - "$PLUGIN_DIR" "$TMP_HOME" <<'PY'
 import os, pty, re, select, subprocess, time, sys
 from pathlib import Path
@@ -248,10 +248,12 @@ from pathlib import Path
 plugin_dir, tmp_home = sys.argv[1], sys.argv[2]
 ws = Path(tmp_home) / "tab_ws"
 (ws / "apps").mkdir(parents=True)
+(ws / "Documents").mkdir(parents=True)
+(ws / "Downloads").mkdir(parents=True)
 (ws / "package.json").write_text('{"name":"tab_ws"}')
 
 master, slave = pty.openpty()
-env = dict(os.environ, CUE_HOME=f"{tmp_home}/.cue", CUE_NO_ONBOARD="1", TERM="xterm-256color")
+env = dict(os.environ, HOME=tmp_home, CUE_HOME=f"{tmp_home}/.cue", CUE_NO_ONBOARD="1", CUE_NO_UPDATE_CHECK="1", TERM="xterm-256color")
 proc = subprocess.Popen(["zsh", "-f", "-i"], stdin=slave, stdout=slave, stderr=slave, env=env, cwd=str(ws))
 os.close(slave)
 out = b""
@@ -271,6 +273,10 @@ try:
     read_some(0.4)
     os.write(master, b"autoload -Uz compinit && compinit -C\r")
     read_some(0.5)
+    os.write(master, b"zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'\r")
+    read_some(0.3)
+    os.write(master, b"setopt AUTO_CD\r")
+    read_some(0.3)
     os.write(master, f"source {plugin_dir}/cue.plugin.zsh\r".encode())
     read_some(0.6)
     # Re-source plugin (which previously caused _cue_tab_accept FUNCNEST recursion)
@@ -278,18 +284,31 @@ try:
     read_some(0.6)
     os.write(master, b"cd ap\t")
     read_some(0.5)
-    os.write(master, b"\x07\r")
+    os.write(master, b"\x03\r")
+    read_some(0.2)
+    # Verify compinit case-insensitive completion works through _cue_tab_accept
+    os.write(master, b"cd docu\t")
+    read_some(0.5)
+    os.write(master, b"\x03\r")
+    read_some(0.2)
+    # Verify compinit AUTO_CD bare folder completion works through _cue_tab_accept
+    os.write(master, b"Docu\t")
+    read_some(0.5)
+    os.write(master, b"\x03\r")
     read_some(0.2)
     os.write(master, b"exit\r")
     read_some(0.4)
 finally:
-    proc.terminate()
+    proc.kill()
     proc.wait(timeout=2)
     os.close(master)
 
 clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.decode("utf-8", errors="replace"))
 assert "FUNCNEST" not in clean and "maximum nested" not in clean, f"Tab recursion detected: {clean}"
 assert "apps/" in clean, f"Expected native Tab completion 'apps/', got: {clean[-500:]}"
+assert clean.count("Documents/") >= 2 or ("ments/" in clean and "Documents/" in clean), (
+    f"Expected compinit case-insensitive and AUTO_CD completions for Documents/, got: {clean[-800:]}"
+)
 PY
 python3 - "$PLUGIN_DIR" "$TMP_HOME" <<'PY'
 import json, os, pty, re, select, subprocess, time, sys

@@ -1,6 +1,6 @@
 # cue - Smart AI Zsh Autocomplete & Project History Dropdown
 
-> **Latest Release: [`v0.3.2`](https://github.com/abdullahmia/cue/releases/tag/v0.3.2)** · Built-in Auto-Updater (`cue update`), Per-Session Isolation, Tab-Stops, Safety Guard & Project Jump
+> **Latest Release: [`v0.3.3`](https://github.com/abdullahmia/cue/releases/tag/v0.3.3)** · Native Zsh `compinit` Tab Completion Fix, Built-in Auto-Updater (`cue update`), Per-Session Isolation, Tab-Stops, Safety Guard & Project Jump
 
 `cue` is a modern Zsh plugin that pairs **inline ghost-text suggestions** and an **interactive Up/Down arrow dropdown** with **automatic project analysis**, **project-scoped command history**, and **multi-provider AI** (OpenRouter `:free`, OpenAI ChatGPT, Google Gemini, Anthropic Claude, Groq, DeepSeek, and local Ollama).
 

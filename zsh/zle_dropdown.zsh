@@ -686,9 +686,11 @@ function _cue_tab_accept() {
   fi
 
   _cue_clear_ui
-  local orig_w="${_CUE_ORIG_TAB_WIDGET:-}"
-  if [[ -n "$orig_w" && "$orig_w" != "_cue_tab_accept" && "$orig_w" != *"expand-or-complete"* ]] && (( $+widgets[$orig_w] )); then
+  local orig_w="${_CUE_ORIG_TAB_WIDGET:-expand-or-complete}"
+  if [[ -n "$orig_w" && "$orig_w" != "_cue_tab_accept" ]] && (( $+widgets[$orig_w] )) && [[ "${widgets[$orig_w]}" != "user:_cue_tab_accept" ]]; then
     zle "$orig_w"
+  elif (( $+widgets[expand-or-complete] )) && [[ "${widgets[expand-or-complete]}" != "user:_cue_tab_accept" ]]; then
+    zle expand-or-complete
   else
     zle .expand-or-complete
   fi
